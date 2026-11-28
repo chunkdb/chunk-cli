@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -46,19 +47,19 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 	files := frame(payload) + frame(tableManifest)
 	body := files + frame(trailer)
 	for _, tc := range []struct {
-		name, wire, failure string
-		code                int
+		name, wire, message, reason string
+		code                        int
 	}{
-		{"complete", prefix + body + end, "", 0},
-		{"server error", "-ERR BUSY reason=reply_budget backup unavailable\r\n", "reply_budget", 4},
-		{"oversized bulk", start + "$65409\r\n", "invalid backup bulk length", 1},
-		{"bad bulk ending", start + "$1\r\na!\n", "invalid backup bulk terminator", 1},
-		{"bad file checksum", prefix + frame([]byte("wrong")) + frame(trailer) + end, "file \"chunkdb.manifest\" checksum mismatch", 1},
-		{"bad trailer", prefix + files + frame([]byte("CKBEbad!")) + end, "trailer checksum mismatch", 1},
-		{"early terminator", prefix + files + end, "read backup trailer", 1},
-		{"missing terminator", prefix + body, "read backup stream terminator", 1},
-		{"truncated terminator", prefix + body + "$0\r\n", "read backup stream terminator", 1},
-		{"trailing payload", prefix + body + frame([]byte("x")) + end, "trailing bytes after backup trailer", 1},
+		{"complete", prefix + body + end, "", "", 0},
+		{"server error", "-ERR BUSY reason=reply_budget backup unavailable\r\n", "backup unavailable", "reply_budget", 4},
+		{"oversized bulk", start + "$65409\r\n", "invalid backup bulk length", "", 1},
+		{"bad bulk ending", start + "$1\r\na!\n", "invalid backup bulk terminator", "", 1},
+		{"bad file checksum", prefix + frame([]byte("wrong")) + frame(tableManifest) + frame(trailer) + end, "file \"chunkdb.manifest\" checksum mismatch", "", 1},
+		{"bad trailer", prefix + files + frame([]byte("CKBEbad!")) + end, "trailer checksum mismatch", "", 1},
+		{"early terminator", prefix + files + end, "read backup trailer", "", 1},
+		{"missing terminator", prefix + body, "read backup stream terminator", "", 1},
+		{"truncated terminator", prefix + body + "$0\r\n", "read backup stream terminator", "", 1},
+		{"trailing payload", prefix + body + frame([]byte("x")) + end, "trailing bytes after backup trailer", "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -70,7 +71,7 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run([]string{"--uri", uri, "--json", "backup", "--stream", target}, strings.NewReader(""), &stdout, &stderr)
 			waitSlotServer(t, done)
-			if code != tc.code || !strings.Contains(stderr.String(), tc.failure) {
+			if code != tc.code {
 				t.Fatal(code, stdout.String(), stderr.String())
 			}
 			data, err := os.ReadFile(target)
@@ -80,14 +81,24 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 			want := []byte("old")
 			if tc.code == 0 {
 				want = bytes.Join([][]byte{inventory, payload, tableManifest, trailer}, nil)
-				if stdout.String() != fmt.Sprintf("{\"file\":%q,\"bytes\":%d,\"tables\":1,\"files\":2}\n", target, len(want)) || stderr.Len() != 0 {
+				pathJSON, err := json.Marshal(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stdout.String() != fmt.Sprintf("{\"file\":%s,\"bytes\":%d,\"tables\":1,\"files\":2}\n", pathJSON, len(want)) || stderr.Len() != 0 {
 					t.Fatal(stdout.String(), stderr.String())
 				}
 				if info, err := os.Stat(target); err != nil || info.Mode().Perm()&0077 != 0 {
 					t.Fatal("backup file is not private", info, err)
 				}
-			} else if stdout.Len() != 0 {
-				t.Fatal(stdout.String())
+			} else {
+				var diagnostic struct {
+					Error struct{ Message, Reason string }
+				}
+				if err := json.Unmarshal(stderr.Bytes(), &diagnostic); err != nil || stdout.Len() != 0 ||
+					!strings.Contains(diagnostic.Error.Message, tc.message) || diagnostic.Error.Reason != tc.reason {
+					t.Fatal(err, stdout.String(), stderr.String())
+				}
 			}
 			if !bytes.Equal(data, want) {
 				t.Fatalf("destination bytes: %x, want %x", data, want)

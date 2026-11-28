@@ -207,6 +207,7 @@ func TestWatchMessagesWire(t *testing.T) {
 		{false, true, change + messages + chunks + messages},
 		{true, true, change + messages + chunks + messages},
 		{false, false, change + "*1\r\n*2\r\n" + watchWireBulk("Bad") + "_\r\n"},
+		{true, false, change + "_\r\n"},
 		{true, false, chunks + "%0\r\n"},
 	} {
 		uri, done := fakeWatchServer(t, "WATCH world", func(conn net.Conn, _ *bufio.Reader) error {

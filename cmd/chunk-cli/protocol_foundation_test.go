@@ -171,15 +171,20 @@ func TestFoundationWatchNestedExtensionsAndChunkMetadata(t *testing.T) {
 	}
 	block := watchArray(watchArray(watchInt("-9007199254740992"), watchInt("1"), null), watchInt("0"), watchInt("2"), null, watchArray(watchBulk("raw"), null), null)
 	chunk := watchArray(watchInt("-2"), watchInt("0"), watchInt("2"), null, watchArray(watchBulk("meta"), null), null)
-	event := watchPush("change", watchInt("1"), null, watchInt("1"), watchArray(block), watchBulk("\x00\xff"), chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: "18446744073709551615"}, watchArray(chunk), null)
+	messages := watchArray(watchArray(watchBulk("world.updated"), watchBulk("\x00\xff")))
+	event := watchPush("change", watchInt("1"), null, watchInt("1"), watchArray(block), watchBulk("\x00\xff"),
+		chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: "18446744073709551615"}, watchArray(chunk), messages, watchBulk("future-change-field"))
 	out.Reset()
 	if err := printWatchEvent(&out, event, true, schemas, fetch, metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"x":["-9007199254740992",1],"y":0,"z":2`, `"after":{"value":"726177"}`, `"chunk_changes":[{"cx":-2,"cy":0,"cz":2,"before":null,"after":{"value":"6d657461"}}]`, `"tag":"00ff","txn":"18446744073709551615"`} {
+	for _, want := range []string{`"x":["-9007199254740992",1],"y":0,"z":2`, `"after":{"value":"726177"}`, `"chunk_changes":[{"cx":-2,"cy":0,"cz":2,"before":null,"after":{"value":"6d657461"}}]`, `"tag":"00ff","txn":"18446744073709551615"`, `"messages":[{"channel":"world.updated","message":"00ff"}]`} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "future-change-field") {
+		t.Fatal("unknown change field printed", out.String())
 	}
 	out.Reset()
 	if err := printWatchEvent(&out, event, false, schemas, fetch, metadata); err != nil || !strings.Contains(out.String(), "chunk metadata -2 0 2: (absent) -> {value = x'6d657461'}") {

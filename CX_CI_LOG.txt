@@ -1,0 +1,13 @@
+chunk-cli PR 55, run 46188048420: output of the failed tests (ubuntu job)
+    backup_stream_test.go:74: 1  {"error":{"code":"CLIENT_ERROR","class":"fatal","reason":null,"keys":{},"message":"BACKUP STREAM: backup file \"chunkdb.manifest\" checksum mismatch"}}
+        
+--- FAIL: TestBackupStreamPublicationWire/bad_file_checksum (0.00s)
+--- FAIL: TestBackupStreamPublicationWire (0.01s)
+    protocol_foundation_test.go:177: WATCH: invalid messages
+--- FAIL: TestFoundationWatchNestedExtensionsAndChunkMetadata (0.00s)
+
+Compiler or vet output, if any:
+macOS failed tests:
+TestBackupStreamPublicationWire
+TestBackupStreamPublicationWire/bad_file_checksum
+TestFoundationWatchNestedExtensionsAndChunkMetadata
