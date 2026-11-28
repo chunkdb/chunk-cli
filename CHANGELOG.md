@@ -7,6 +7,11 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Changed
+- Print typed GET BLOCKS and GET AREA WHERE replies, including paged block selections. Validate AGGREGATE BLOCKS and filtered SCAN CHUNKS BLOCKS replies. Part of chunkdb/chunkdb#151.
+- Resume catalog watches with `--after` and replace an ordinary watch's areas with `--area-input`. Print messages published by writes in change and chunks events. Part of chunkdb/chunkdb#151.
+- Send named multi-step migration units and show their full statement in the ledger. Validate `applied` and `skipped` replies to APPLY. Part of chunkdb/chunkdb#151.
+- Save BACKUP STREAM to a local file with `backup --stream <file>`, publishing it only after verifying the archive checksums, trailer and terminator. Part of chunkdb/chunkdb#151.
+- Preserve disk and budget error details in text and JSON, including exact byte counts. Validate multi-area slot filters and document the frozen table state. Part of chunkdb/chunkdb#151.
 - `watch --catalog` streams WATCH CATALOG with one line per table, user and slot change; `DESCRIBE` prints a table's `checks` and `fenced` reason; `SHOW STATUS`, `SHOW TABLE STATS` and `SHOW SLOTS` check the types of their 2.0 fields; COMMANDS.md lists the CLI form of every statement. Part of chunkdb/chunkdb#151.
 - Ctrl-C during a one-shot statement sends CANCEL for it from a second connection; `--tls-ca <file>` verifies `chunks://` servers with the PEM CA certificates in the file. Part of chunkdb/chunkdb#151.
 - `GET AREA ... SCALE` chunks print their scale and reduction and count samples; `SET BLOCK` and `DELETE BLOCK ... RETURNING` print typed rows; transaction files may open with `BEGIN READ ONLY`. Part of chunkdb/chunkdb#151.

@@ -97,6 +97,8 @@ See [Commands](COMMANDS.md) for all options.
 `watch` reconnects after a transport failure using the same login, TLS settings, filters and slot.
 It resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
 Until an event is printed, the initial watch start position is used.
+Table watches with `--area-input` resume with the last confirmed replacement areas.
+Catalog watches resume from the requested `--after` position or the last printed catalog event or progress. If the catalog snapshot is still pending, reconnecting requests the full catalog again.
 An incomplete frame or failed output write never advances the position.
 Each successful attachment prints another `start` event.
 

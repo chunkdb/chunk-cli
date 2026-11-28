@@ -15,7 +15,7 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 )
 
-var areaReadPrefix = regexp.MustCompile(`(?i)^[ \t]*GET[ \t]+AREA\b`)
+var areaReadPrefix = regexp.MustCompile(`(?i)^[ \t]*GET[ \t]+(?:AREA|BLOCKS)\b`)
 
 func isAreaReadStatement(statement string) bool { return areaReadPrefix.MatchString(statement) }
 
@@ -28,6 +28,21 @@ type areaPageRequest struct {
 	limit     uint64
 	after     *[3]int64
 	maxChunks uint64
+}
+
+// BLOCKS selects by block position, but page cursors are chunk coordinates.
+func (r areaPageRequest) coveringChunks(schema *chunkclient.Schema) areaPageRequest {
+	for axis, side := range []int{schema.ChunkWidth, schema.ChunkHeight, schema.ChunkDepth}[:r.dims] {
+		divisor := int64(side)
+		for _, point := range []*[3]int64{&r.first, &r.last} {
+			value := point[axis]
+			point[axis] = value / divisor
+			if value%divisor < 0 {
+				point[axis]--
+			}
+		}
+	}
+	return r
 }
 
 type areaReplyError struct{ err error }
@@ -225,6 +240,10 @@ func printAreaPage(w io.Writer, schema *chunkclient.Schema, info statementInfo, 
 	}
 	if request == nil || request.dims != dims || request.maxChunks == 0 {
 		return bad("missing or inconsistent area page bounds")
+	}
+	if info.blockSelection {
+		cover := request.coveringChunks(schema)
+		request = &cover
 	}
 	limit := request.limit
 	if limit == 0 {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,21 @@ type rawChunkShape struct {
 	dims    int
 }
 
+var chunkWritePrefix = regexp.MustCompile(`(?i)^[ \t]*SET[ \t]+CHUNK\b`)
+
 func rawChunkShapeOf(statement string) (rawChunkShape, bool) {
+	// Keep chunk-form admission for parameter 1 when PUBLISH adds its own
+	// literal or parameter. The server validates the message clause.
+	if strings.ContainsRune(statement, '\'') && chunkWritePrefix.MatchString(statement) {
+		tokens := replyTokenPattern.FindAllStringIndex(statement, -1)
+		for i := len(tokens) - 3; i >= 0; i-- {
+			token := tokens[i]
+			if strings.EqualFold(statement[token[0]:token[1]], "PUBLISH") && statement[tokens[i+1][0]] == '\'' {
+				statement = statement[:token[0]]
+				break
+			}
+		}
+	}
 	words := rawChunkTokens(statement)
 	bad := func() (rawChunkShape, bool) { return rawChunkShape{}, false }
 	if len(words) < 7 || !strings.EqualFold(words[0], "SET") || !strings.EqualFold(words[1], "CHUNK") {

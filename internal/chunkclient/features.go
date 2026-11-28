@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 )
 
 // ValidateStatus checks known fields without rejecting extension keys/bits.
@@ -208,17 +209,16 @@ func validateSlotFilters(statement string, filters Value) error {
 	if !found {
 		return fmt.Errorf("%s: missing area", statement)
 	}
+	var single []int64
 	if area.Kind != KindNull {
-		if area.Kind != KindArray || len(area.Items) != 4 && len(area.Items) != 6 {
-			return fmt.Errorf("%s: invalid area", statement)
+		single = slotAreaBounds(area)
+		if single == nil {
+			return fmt.Errorf("%s: invalid area bounds", statement)
 		}
-		dims := len(area.Items) / 2
-		for axis := 0; axis < dims; axis++ {
-			lo, e1 := area.Items[axis].Int64()
-			hi, e2 := area.Items[axis+dims].Int64()
-			if e1 != nil || e2 != nil || lo > hi {
-				return fmt.Errorf("%s: invalid area bounds", statement)
-			}
+	}
+	if areas, found := filters.Lookup("areas"); found {
+		if err := validateSlotAreas(statement, single, areas); err != nil {
+			return err
 		}
 	}
 	columns, cFound := filters.Lookup("columns")
@@ -240,6 +240,47 @@ func validateSlotFilters(statement string, filters Value) error {
 		if err != nil || id > math.MaxUint32 {
 			return fmt.Errorf("%s: invalid column id", statement)
 		}
+	}
+	return nil
+}
+
+func slotAreaBounds(value Value) []int64 {
+	if value.Kind != KindArray || len(value.Items) != 4 && len(value.Items) != 6 {
+		return nil
+	}
+	bounds := make([]int64, len(value.Items))
+	for i, item := range value.Items {
+		number, err := item.Int64()
+		if err != nil {
+			return nil
+		}
+		bounds[i] = number
+	}
+	dims := len(bounds) / 2
+	for axis := range dims {
+		if bounds[axis] > bounds[axis+dims] {
+			return nil
+		}
+	}
+	return bounds
+}
+
+func validateSlotAreas(statement string, single []int64, areas Value) error {
+	if areas.Kind == KindNull && single == nil {
+		return nil
+	}
+	if areas.Kind != KindArray || len(areas.Items) == 0 || len(areas.Items) > 64 ||
+		(len(areas.Items) == 1) != (single != nil) {
+		return fmt.Errorf("%s: invalid areas or inconsistent single area", statement)
+	}
+	var previous []int64
+	for _, area := range areas.Items {
+		bounds := slotAreaBounds(area)
+		if bounds == nil || previous != nil && (len(previous) != len(bounds) || slices.Compare(previous, bounds) >= 0) ||
+			single != nil && !slices.Equal(single, bounds) {
+			return fmt.Errorf("%s: invalid or unordered area bounds", statement)
+		}
+		previous = bounds
 	}
 	return nil
 }

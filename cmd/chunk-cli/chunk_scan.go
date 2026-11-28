@@ -57,6 +57,14 @@ func validateScanPage(info statementInfo, reply chunkclient.Value, schema *chunk
 		}
 		page.dims = area.dims
 	}
+	containing := info.scanArea
+	if info.blockSelection {
+		containing = nil
+		if schema != nil {
+			cover := info.scanArea.coveringChunks(schema)
+			containing = &cover
+		}
+	}
 	var err error
 	page.floor, err = floor.Uint64()
 	if err != nil || info.scanSince != nil && *info.scanSince < page.floor {
@@ -90,7 +98,7 @@ func validateScanPage(info statementInfo, reply chunkclient.Value, schema *chunk
 		if err != nil {
 			return page, badScan("invalid chunk coordinate")
 		}
-		if info.scanArea != nil && !info.scanArea.contains(point) {
+		if containing != nil && !containing.contains(point) {
 			return page, badScan("chunk outside the scanned area")
 		}
 		if havePrevious && !areaCoordLess(previous, point, dims) {
@@ -111,7 +119,7 @@ func validateScanPage(info statementInfo, reply chunkclient.Value, schema *chunk
 			}
 		}
 	}
-	if info.scanWhere {
+	if info.scanWhere || info.blockSelection {
 		// A filtered page may be empty; after is the last visited chunk.
 		next, ok := reply.Lookup("after")
 		if !ok || page.more != (next.Kind != chunkclient.KindNull) {
@@ -127,7 +135,7 @@ func validateScanPage(info statementInfo, reply chunkclient.Value, schema *chunk
 				info.scanAfter != nil && !areaCoordLess(*info.scanAfter, point, dims) {
 				return page, badScan("invalid or non-advancing after coordinate")
 			}
-			if info.scanArea != nil && !info.scanArea.contains(point) {
+			if !info.blockSelection && containing != nil && !containing.contains(point) {
 				return page, badScan("after coordinate outside the scanned area")
 			}
 			page.after, page.dims = &point, dims
@@ -184,7 +192,7 @@ func printChunkScan(w io.Writer, schema *chunkclient.Schema, info statementInfo,
 		list = append(list, fields)
 	}
 	result := orderedMap{{"chunks", list}, {"more", page.more}}
-	if info.scanWhere {
+	if info.scanWhere || info.blockSelection {
 		var after any
 		if page.after == nil {
 			out.WriteString("after = NULL\n")

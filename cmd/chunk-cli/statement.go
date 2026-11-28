@@ -59,7 +59,9 @@ type statementInfo struct {
 	scanAfter  *[3]int64
 	// scanWhere reports a SCAN CHUNKS WHERE, whose reply carries after.
 	scanWhere bool
-	areaPage  *areaPageRequest
+	// blockSelection uses block bounds with chunk-coordinate replies.
+	blockSelection bool
+	areaPage       *areaPageRequest
 	// scanArea is the AREA or AREA AROUND selector of a SCAN CHUNKS.
 	scanArea *areaPageRequest
 }
@@ -114,10 +116,10 @@ func tokenize(statement string, keepCommas ...bool) []string {
 }
 
 func classify(statement string) statementInfo {
-	tokens := tokenize(statement, true)
 	if isAreaReadStatement(statement) {
-		tokens = rawChunkTokens(statement, true)
+		return classifyGet(replyTokens(statement))
 	}
+	tokens := tokenize(statement, true)
 	keyword := func(i int) string {
 		if i < len(tokens) {
 			return strings.ToUpper(tokens[i])
@@ -164,8 +166,9 @@ func classifyGet(tokens []string) statementInfo {
 		info.kind = statementGetBlock
 	case "CHUNK":
 		info.kind = statementGetChunk
-	case "AREA":
+	case "AREA", "BLOCKS":
 		info.kind = statementGetArea
+		info.blockSelection = keyword(1) == "BLOCKS"
 	default:
 		return statementInfo{}
 	}
@@ -197,14 +200,18 @@ func classifyGet(tokens []string) statementInfo {
 	var areaSelector *areaPageRequest
 	if info.kind == statementGetArea {
 		areaSelector = parseAreaSelector(tokens[2:from])
+		if areaSelector == nil || info.blockSelection && areaSelector.around {
+			return statementInfo{}
+		}
 	}
+	where := false
 	for i := from + 2; i < len(tokens); {
 		switch keyword(i) {
 		case "COLUMNS":
 			start := i + 1
 			i = start
 			for i < len(tokens) {
-				if info.kind == statementGetArea && i > start && tokens[i-1] != "," && (keyword(i) == "LIMIT" || keyword(i) == "AFTER" || keyword(i) == "SCALE") {
+				if info.kind == statementGetArea && i > start && tokens[i-1] != "," && (keyword(i) == "LIMIT" || keyword(i) == "AFTER" || keyword(i) == "SCALE" || keyword(i) == "WHERE") {
 					break
 				}
 				if i > start && tokens[i-1] != "," && keyword(i) == "WITH" && (keyword(i+1) == "VERSION" || keyword(i+1) == "SCHEMA") {
@@ -264,6 +271,12 @@ func classifyGet(tokens []string) statementInfo {
 			areaSelector.after = point
 			info.areaPage = areaSelector
 			i += areaSelector.dims + 1
+		case "WHERE":
+			if info.kind != statementGetArea || where || i+1 == len(tokens) {
+				return statementInfo{}
+			}
+			where = true
+			i = conditionEnd(tokens, i+1, areaOptionAt)
 		default:
 			return statementInfo{}
 		}
@@ -287,6 +300,9 @@ func readColumnNames(tokens []string) ([]string, bool) {
 			return nil, false
 		}
 		if strings.HasPrefix(name, "\"") {
+			if len(name) < 2 || !strings.HasSuffix(name, "\"") {
+				return nil, false
+			}
 			name = strings.ReplaceAll(name[1:len(name)-1], "\"\"", "\"")
 		}
 		names = append(names, name)
@@ -353,6 +369,12 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 		defer func() { err = txn.ended(client, statement, err) }()
 		if control := txnControlOf(statement); control != txnNone {
 			return txn.control(client, control, statement, opts, stdout)
+		}
+	}
+	if len(tokens) > 0 && strings.EqualFold(tokens[0], "BACKUP") {
+		words := replyTokens(statement)
+		if len(words) == 2 && tokenIs(words, 1, "STREAM") {
+			return streamBackup(client, stdout, opts)
 		}
 	}
 

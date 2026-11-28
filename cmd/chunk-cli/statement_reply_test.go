@@ -31,7 +31,7 @@ func TestStatementReplyWire(t *testing.T) {
 			"server_rights", "*1\r\n"+watchWireBulk("MONITOR"))
 	}
 	migration := func(user string) string {
-		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", user, "statement", watchWireBulk("DROP TABLE w"))
+		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", user, "statement", watchWireBulk("ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8"))
 	}
 	scan := func(row, cursor string) string {
 		return watchWireMap("chunks", "*1\r\n"+row, "more", "#t\r\n", "after", cursor,
@@ -51,8 +51,8 @@ func TestStatementReplyWire(t *testing.T) {
 		{"CANCEL 0", watchWireMap("cancelled", "#f\r\n"), "cancelled = false\n", "{\"cancelled\":false}\n", watchWireMap("cancelled", ":0\r\n"), "invalid or missing cancelled"},
 		{"KILL CONNECTION 0", watchWireMap("killed", "#f\r\n"), "killed = false\n", "{\"killed\":false}\n", watchWireMap("killed", "#f\r\n", "killed", "#t\r\n"), "duplicate killed"},
 		{"MIGRATE 'a' DROP TABLE w", "+skipped\r\n", "skipped\n", "\"skipped\"\n", "+OK\r\n", "expected applied or skipped"},
-		{"SHOW MIGRATIONS", migration(null), "1) name = a, applied_ms = 123, user = NULL, statement = DROP TABLE w\n",
-			`[{"name":"a","applied_ms":123,"user":null,"statement":"DROP TABLE w"}]` + "\n", migration(":0\r\n"), "invalid or missing user"},
+		{"SHOW MIGRATIONS", migration(null), "1) name = a, applied_ms = 123, user = NULL, statement = ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8\n",
+			`[{"name":"a","applied_ms":123,"user":null,"statement":"ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8"}]` + "\n", migration(":0\r\n"), "invalid or missing user"},
 		{"SHOW CONNECTIONS", connection(progress), "1)\n  id = 9007199254740992\n  user = NULL\n  peer = peer\n  state = running\n  statement = RESTORE TABLE\n  progress:\n    files_done = 1\n    files_total = 2\n    bytes_done = 3\n    bytes_total = 4\n",
 			`[{"id":"9007199254740992","user":null,"peer":"peer","state":"running","statement":"RESTORE TABLE","progress":{"files_done":1,"files_total":2,"bytes_done":3,"bytes_total":4}}]` + "\n",
 			connection(watchWireMap("files_done", ":1\r\n")), "invalid or missing files_total"},
@@ -68,12 +68,16 @@ func TestStatementReplyWire(t *testing.T) {
 			restore(watchWireBulk("bad")), "invalid or missing parent_epoch"},
 		{"AGGREGATE CHUNK 0 0 FROM world COUNT(*), AVG(n)", watchWireMap("count(*)", ":1\r\n", "avg(n)", ",2.5\r\n"), "count(*) = 1\navg(n) = 2.5\n",
 			`{"count(*)":1,"avg(n)":2.5}` + "\n", watchWireMap("count(*)", null, "avg(n)", ":2\r\n"), "invalid result for count(*)"},
-		{"AGGREGATE CHUNK 0 0 0 FROM world MAX(n) WHERE tag = 'BY CHUNK' BY CHUNK", "*1\r\n" + scanRow, "1) [0, 0, 0, 9007199254740992]\n",
+		{"AGGREGATE BLOCKS 0 0 0 TO 1 1 1 FROM world MAX(n) WHERE tag = 'BY CHUNK' BY CHUNK", "*1\r\n" + scanRow, "1) [0, 0, 0, 9007199254740992]\n",
 			`[[0,0,0,"9007199254740992"]]` + "\n", "*1\r\n*3\r\n:0\r\n:0\r\n:0\r\n", "row does not match"},
 		{"SCAN CHUNKS FROM world WHERE n > 0 LIMIT 1", scan(scanRow, cursor),
 			"chunks:\n  1) [0, 0, 0, 9007199254740992]\nmore = true\nafter = [0, 0, 1]\nepoch = " + epoch + "\nposition = NULL\nretained_deletion_floor = 1\n",
 			`{"chunks":[[0,0,0,"9007199254740992"]],"more":true,"after":[0,0,1],"epoch":"` + epoch + `","position":null,"retained_deletion_floor":1}` + "\n",
 			scan(scanRow, "*2\r\n:0\r\n:0\r\n"), "invalid after coordinate"},
+		{"SCAN CHUNKS FROM world BLOCKS 0 0 0 TO 0 0 0 LIMIT 1", scan(scanRow, cursor),
+			"chunks:\n  1) [0, 0, 0, 9007199254740992]\nmore = true\nafter = [0, 0, 1]\nepoch = " + epoch + "\nposition = NULL\nretained_deletion_floor = 1\n",
+			`{"chunks":[[0,0,0,"9007199254740992"]],"more":true,"after":[0,0,1],"epoch":"` + epoch + `","position":null,"retained_deletion_floor":1}` + "\n",
+			scan(scanRow, null), "after and more disagree"},
 	} {
 		t.Run(tc.statement, func(t *testing.T) {
 			for _, form := range []struct {

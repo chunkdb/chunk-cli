@@ -8,8 +8,9 @@ chunk-cli [options] <CQL statement>
 chunk-cli [options] shell
 chunk-cli [options] transaction <file>
 chunk-cli [options] watch [<table>] [--slot name] [--ack-every n] [--area cx0,cy0[,cz0],cx1,cy1[,cz1]] [--after epoch:revision]
-          [--columns a,b] [--no-before] [--chunks] [--takeover] [--ack-timeout-ms ms] [--no-reconnect] [--json]
-chunk-cli [options] watch --catalog [--no-reconnect] [--json]
+          [--area-input] [--columns a,b] [--no-before] [--chunks] [--takeover] [--ack-timeout-ms ms] [--no-reconnect] [--json]
+chunk-cli [options] watch --catalog [--after epoch:revision] [--no-reconnect] [--json]
+chunk-cli [options] backup --stream <file>
 chunk-cli [options] migrate <file>
 chunk-cli [options] migrations
 chunk-cli version
@@ -23,7 +24,7 @@ chunk-cli help
 | `--uri <URI>` | Connection URI; default `chunk://127.0.0.1:4242/` |
 | `--user <name>` | Override the URI's login user |
 | `--password-file <file>` | Read the login password from the first line |
-| `--timeout <duration>` | Request timeout, including typed GET AREA validation; default `5s` |
+| `--timeout <duration>` | Request timeout, including typed area validation; for BACKUP STREAM it bounds the start reply and each bulk frame. Default `5s`. |
 | `--no-retry` | Run a transaction file once |
 | `--tls-insecure` | Accept an untrusted TLS certificate |
 | `--tls-server-name <name>` | Override the TLS certificate name |
@@ -65,7 +66,7 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - Area replies group blocks by chunk.
 - `GET AREA ... SCALE k USING reduction` chunks print `scale = k USING reduction`, and their presence count and `--blocks` rows count samples; JSON adds `scale` and `reduction`.
 - `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}` with `x`, `y`, optional `z` and the selected columns in each row.
-- GET AREA with LIMIT or AFTER prints `more` and `after` with its chunk summaries; JSON preserves the `chunks`, `more`, `after` page map.
+- GET AREA and GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - Writes print the affected chunk's new version.
 
 Values print as CQL literals: numbers, booleans, `NULL`, quoted text, `x'hex'` bytes and `b'bits'`.
@@ -93,6 +94,8 @@ Block-column projections retain all chunk columns and include `projected = true`
 `SCAN CHUNKS` lists rows of chunk coordinates and retained versions as `[cx,cy,version]` or `[cx,cy,cz,version]`.
 `WITH DATA` adds the decoded chunk. JSON entries contain `{cx,cy,cz?,version,deleted,chunk}`. A tombstone has `deleted: true` and `chunk: null`.
 `SCAN CHUNKS FROM table AREA cx0 cy0 [cz0] TO cx1 cy1 [cz1]` or `AREA AROUND cx cy [cz] RADIUS r` lists the chunks inside the area, in coordinate order. Put the selector immediately after the table name. The CLI refuses a page with a chunk outside the area.
+`SCAN CHUNKS FROM table BLOCKS x0 y0 [z0] TO x1 y1 [z1]` keeps chunks with blocks inside those bounds. With `WITH DATA`, each form contains only the selected blocks.
+With BLOCKS, LIMIT can count excluded candidates and `after` can lie outside the selection. Copy that chunk coordinate into the next page. BLOCKS or WHERE with SINCE requires WITH DATA, and a null form tells the consumer to remove the chunk from its filtered copy.
 `SINCE` includes retained deletions and skips versions at or below the supplied revision.
 The page retains its table epoch, nullable completed frontier and retained deletion floor.
 If the supplied revision precedes that floor, start a fresh snapshot before resuming changes.
@@ -109,6 +112,8 @@ The CLI refuses to decode rows when returned schema metadata differs from its fe
 `SHOW TABLES` lists visible table names, including fenced tables. `SHOW USERS` lists users with their flags, verifier count, grants and server rights. `SHOW CONNECTIONS` lists connection IDs, users, peers, states, statements and copy progress. User, statement and progress can be null. `CANCEL` and `KILL CONNECTION` return the booleans `cancelled` and `killed`.
 `SHOW METRICS` prints Prometheus text or a single JSON string. `--out` saves the metrics text to a file.
 `SHOW MIGRATIONS` and `migrations` show the statement, application time and applying user for each visible migration. The user is null for callers without `MANAGES USERS`.
+One migration can contain up to 64 semicolon-separated steps. Its history entry contains the whole unit. See [Migrations](MIGRATIONS.md).
+`APPLY $1` takes one raw RESP3 replication or progress push in an `--in` file. It prints `applied` or `skipped`, including as a JSON string with `--json`. The server finds the follower by the push's epoch and checks REPLICATION rights and the push's contents.
 
 ## Errors
 
@@ -118,6 +123,11 @@ The CLI refuses to decode rows when returned schema metadata differs from its fe
 | `SCHEMA_MISMATCH` | An imported chunk has an outdated schema | Export the chunk again |
 | NULL binary export | `--out` receives a NULL reply | Write data before exporting |
 | `AUTH_REQUIRED` | No login is supplied | Follow [Connection](CONNECTION.md) |
+| `DISK_FULL reason=min_free_disk` | Free bytes are below the server floor | Free space. The error reports `available` and `limit`. |
+| `DISK_FULL reason=max_disk_bytes` | A table reached its disk budget | Free space in the table or raise its limit. The error reports `table`, `used` and `limit`. |
+| `BUSY reason=input_budget` or `reason=reply_budget` | The server cannot admit the request or reply within its byte budget | Reduce load or request size. |
+| `BUSY reason=large_chunk_cache_full` | A new large-chunk cache container would exceed the shared pool | Reduce concurrent cache demand or increase the pool limit. |
+| `CONFLICT reason=history_limit` | Retained transaction states reached the table or server history limit | Rerun the whole transaction. |
 
 Failed commands print `error: <CODE> <keys> <message>` to stderr.
 With `--json`, stderr contains `{error:{code,class,reason,keys,message}}`; `reason` is the server's `reason` key, or null; local failures use `CLIENT_ERROR`, class `fatal` and a null `reason`.
@@ -247,9 +257,23 @@ max(kind) = 3
 
 In JSON, integers beyond 2^53 - 1, such as a large `SUM`, print as decimal strings.
 
-AGGREGATE and SCAN CHUNKS take `WHERE condition`, and SET BLOCK and DELETE BLOCK take `IF condition` and computed values such as `coins = coins + $1`; see the server's [Expressions](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/EXPRESSIONS.md) reference.
+GET BLOCKS and AGGREGATE BLOCKS take inclusive block-coordinate bounds. GET AREA, GET BLOCKS, AGGREGATE and SCAN CHUNKS take `WHERE condition`, which keeps the present blocks for which the condition is true.
+
+```sh docs-check-shell
+chunk-cli --uri "$CHUNKDB_URI" --json "AGGREGATE BLOCKS 1 1 TO 1 1 FROM world COUNT(*), SUM(kind) BY CHUNK"
+chunk-cli --uri "$CHUNKDB_URI" "GET BLOCKS 2 1 TO 2 1 FROM world"
+chunk-cli --uri "$CHUNKDB_URI" --json "GET AREA 0 0 TO 1 0 FROM world WHERE kind > 3 WITH SCHEMA"
+```
+
+```output
+[[0,0,1,3]]
+(empty)
+{"schema_version":1,"entries":[]}
+```
+
+SET BLOCK and DELETE BLOCK take `IF condition` and expressions such as `coins = coins + $1`. See the server's [Expressions](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/EXPRESSIONS.md) reference.
 A `$n` parameter takes the type of the column it meets, so an integer goes in an 8-byte little-endian `--in` file, and each `$n` appears once.
-A false condition fails with `CONDITION_FAILED current=<version>` and exit code 2.
+A false IF condition fails with `CONDITION_FAILED current=<version>` and exit code 2.
 A filtered scan page can hold no chunks; continue with `AFTER` the printed `after` coordinate while `more` is true.
 
 Connection controls report whether they accepted the request. ID 0 identifies no client connection.
@@ -287,6 +311,7 @@ For statement options, see [CQL reference](https://github.com/chunkdb/chunkdb/bl
 For connection state, see [Transactions](TRANSACTIONS.md).
 
 `SHOW STATUS` reports the server `version`, `uptime_ms`, `read_only`, the directory's and each table's enabled features with raw unsigned `compat`, `ro_compat` and `incompat` masks, each table's `state` and `reason`, the `fenced` tables, and `activation_pending`.
+State `frozen` identifies a fenced table whose durable slot frontier stopped. The reason says what stopped it.
 It requires `MONITOR` or `ADMIN` on `*`.
 `ENABLE FEATURE '<name>'` explicitly enables a registered feature for the directory and its affected tables; it requires `ADMIN` on `*`, and activation can change which server versions can open the data.
 `SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
@@ -297,25 +322,30 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 
 | Statements | CLI form |
 | --- | --- |
-| GET BLOCK, SET BLOCK, DELETE BLOCK, AGGREGATE | Statement; `--in` for `$n` values |
-| GET CHUNK, SET CHUNK, GET AREA, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
+| GET BLOCK, SET BLOCK, DELETE BLOCK, AGGREGATE CHUNK, AREA or BLOCKS | Statement. Use `--in` for `$n` values. |
+| GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
+| PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
 | CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES, SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE | Statement |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
 | BEGIN [READ ONLY], COMMIT, ROLLBACK | Shell lines. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
 | WATCH, ACK, UNWATCH | `watch <table>` starts the stream, sends ACK for a slot and sends UNWATCH on Ctrl-C. See [Feed](FEED.md). |
-| WATCH CATALOG | `watch --catalog`; see [Feed](FEED.md#watch-the-catalog) |
-| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement |
+| WATCH AREA | `watch <table> --area-input` reads replacement statements from stdin. See [Feed](FEED.md#replace-the-watched-areas). |
+| WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
+| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses. |
+| APPLY | `chunk-cli --in push.resp 'APPLY $1'` |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |
 | PING, FLUSH WAL, SHOW METRICS, BACKUP TO, RESTORE TABLE, RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement; Ctrl-C sends CANCEL for a running one-shot statement; see [Backup](BACKUP.md) |
+| BACKUP STREAM | `backup --stream <file>`, or `--out <file> BACKUP STREAM` in the shell. See [Backup](BACKUP.md#save-a-remote-backup). |
 | HELLO, AUTH | Sent during connection setup using the connection and login options. See [Connection](CONNECTION.md). |
 
 ## Area pages
 
-LIMIT or AFTER selects a GET AREA page and requires the server's `area_paging` capability.
+LIMIT or AFTER selects a GET AREA or GET BLOCKS page and requires the server's `area_paging` capability.
 A page bounds visited cells, including empty cells, so an empty chunk list can still have a continuation.
 Continue the same selector strictly AFTER the returned coordinate while `more` is true.
 The final page has `more = false` and `after = NULL`.
 Use exactly two axes for a two-dimensional table and three for a three-dimensional table, including a third zero axis.
+GET BLOCKS uses block coordinates for the selection and chunk coordinates for the AFTER cursor.
 
 ```sh docs-check-shell
 chunk-cli --uri "$CHUNKDB_URI" "GET AREA 10 0 TO 12 0 FROM world LIMIT 2"

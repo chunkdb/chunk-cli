@@ -36,8 +36,12 @@ type watchOptions struct {
 	ackEvery    uint64
 	noReconnect bool
 	delivered   *watchPosition
+	initialArea string
+	areaInput   bool
+	areas       *watchAreaInput
 	// catalog streams WATCH CATALOG instead of a table.
-	catalog bool
+	catalog      bool
+	catalogAfter watchPosition
 }
 
 // wantsCatalog reports whether watch arguments ask for WATCH CATALOG.
@@ -50,19 +54,31 @@ func wantsCatalog(args []string) bool {
 	return false
 }
 
-// parseCatalogWatchArgs reads `watch --catalog [--json] [--no-reconnect]`.
+// parseCatalogWatchArgs reads the catalog watch options.
 func parseCatalogWatchArgs(args []string, json bool) (watchOptions, error) {
 	opts := watchOptions{statement: "WATCH CATALOG", json: json, catalog: true}
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Bool("catalog", true, "stream catalog changes")
+	var after string
+	fs.StringVar(&after, "after", "", "epoch:revision")
 	fs.BoolVar(&opts.json, "json", json, "one JSON object per event")
 	fs.BoolVar(&opts.noReconnect, "no-reconnect", false, "stop after losing the connection")
 	if err := fs.Parse(args); err != nil {
-		return watchOptions{}, fmt.Errorf("watch --catalog takes only --json and --no-reconnect: %w", err)
+		return watchOptions{}, fmt.Errorf("watch --catalog takes only --after, --json and --no-reconnect: %w", err)
 	}
 	if fs.NArg() != 0 {
 		return watchOptions{}, fmt.Errorf("watch --catalog takes no table, got %q", fs.Arg(0))
+	}
+	var afterSet bool
+	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
+	if afterSet {
+		position, err := parseWatchPosition(after)
+		if err != nil {
+			return watchOptions{}, err
+		}
+		opts.catalogAfter = position
+		opts.statement = resumeWatchStatement(opts.statement, position)
 	}
 	return opts, nil
 }
@@ -111,6 +127,7 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	var noBefore, chunks, takeover bool
 	var ackTimeout uint64
 	fs.Var(&areas, "area", "inclusive chunk rectangle; repeat for several")
+	fs.BoolVar(&opts.areaInput, "area-input", false, "read WATCH AREA lines from stdin")
 	fs.StringVar(&after, "after", "", "epoch:revision")
 	fs.StringVar(&opts.slot, "slot", "", "durable slot name")
 	fs.StringVar(&columns, "columns", "", "comma-separated projected column names")
@@ -155,23 +172,32 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	if opts.ackEvery == 0 {
 		return watchOptions{}, errors.New("--ack-every must be positive")
 	}
+	if len(areas) > 64 {
+		return watchOptions{}, errors.New("watch takes at most 64 areas")
+	}
 	if opts.slot != "" {
+		if opts.areaInput {
+			return watchOptions{}, errors.New("--area-input requires a watch without --slot")
+		}
 		name := opts.slot
 		if len(name) > 63 || (name[0] != '_' && (name[0] < 'a' || name[0] > 'z')) || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
 			return watchOptions{}, fmt.Errorf("invalid slot %q: expected [a-z_][a-z0-9_]*, 1-63 bytes", name)
 		}
 		opts.statement += " SLOT '" + name + "'"
 	}
+	var areaClause strings.Builder
 	for i, area := range areas {
 		if len(area) != len(areas[0]) {
 			return watchOptions{}, errors.New("--area values need the same axes")
 		}
 		axes := len(area) / 2
 		if i > 0 {
-			opts.statement += ","
+			areaClause.WriteByte(',')
 		}
-		opts.statement += " AREA " + strings.Join(area[:axes], " ") + " TO " + strings.Join(area[axes:], " ")
+		areaClause.WriteString(" AREA " + strings.Join(area[:axes], " ") + " TO " + strings.Join(area[axes:], " "))
 	}
+	opts.initialArea = areaClause.String()
+	opts.statement += opts.initialArea
 	if after != "" {
 		p, err := parseWatchPosition(after)
 		if err != nil {
@@ -306,7 +332,12 @@ func runWatch(ctx context.Context, opts globalOptions, watch watchOptions, term 
 		schemas[initialKey] = initial.Columns
 		metadata[initialKey] = schemaMetadataOf(initial)
 	}
-	var position watchPosition
+	if watch.areaInput {
+		inputCtx, stopInput := context.WithCancel(ctx)
+		defer stopInput()
+		watch.areas = &watchAreaInput{commands: readWatchAreaCommands(inputCtx, term.in), stderr: term.out}
+	}
+	position := watch.catalogAfter
 	watch.delivered = &position
 	reconnecting := false
 	named := watch.columns
@@ -322,7 +353,11 @@ func runWatch(ctx context.Context, opts globalOptions, watch watchOptions, term 
 			}
 		}
 		if err == nil {
-			err = runWatchConnection(ctx, opts, watch, uri, login, stdout, schemas, lookup, metadata)
+			connection := watch
+			if watch.areas != nil {
+				connection.statement = watch.areas.withCurrentArea(watch.statement, watch.initialArea)
+			}
+			err = runWatchConnection(ctx, opts, connection, uri, login, stdout, schemas, lookup, metadata)
 		}
 		if err == nil || ctx.Err() != nil {
 			return err
@@ -343,9 +378,10 @@ func runWatch(ctx context.Context, opts globalOptions, watch watchOptions, term 
 		if attempt >= maxRetries {
 			return fmt.Errorf("watch gave up after %d reconnect attempts: %w", maxRetries, err)
 		}
-		// A catalog watch starts over from the whole catalog.
-		if position.Epoch != "" && !watch.catalog {
+		if position.Epoch != "" {
 			watch.statement = resumeWatchStatement(watch.statement, position)
+		} else if watch.catalog {
+			watch.statement = "WATCH CATALOG"
 		}
 		if err := retryPause(ctx, attempt); err != nil {
 			return nil
@@ -416,7 +452,7 @@ func runWatchConnection(ctx context.Context, opts globalOptions, watch watchOpti
 	if err != nil {
 		return err
 	}
-	if watch.delivered != nil && watch.delivered.Epoch == "" {
+	if !watch.catalog && watch.delivered != nil && watch.delivered.Epoch == "" {
 		*watch.delivered = position
 	}
 	return consumeWatch(ctx, watch, stream, stdout, schemas, func(watchSchemaKey) (*chunkclient.Schema, error) { return lookup() }, metadata)
@@ -441,6 +477,23 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 	// the same lock so cancellation flushes only changes printed beforehand.
 	var sendMu sync.Mutex
 	var pending, lastRevision uint64
+	var pendingArea string
+	var areaHandled chan struct{}
+	var areaCommands <-chan watchAreaCommand
+	var areaSender interface{ ReplaceWatchAreas(string) error }
+	if watch.areas != nil {
+		var ok bool
+		areaSender, ok = stream.(interface{ ReplaceWatchAreas(string) error })
+		if !ok {
+			return errors.New("WATCH: area controls need a streaming connection")
+		}
+		areaCommands = watch.areas.commands
+		areaHandled = make(chan struct{}, 1)
+	}
+	finishArea := func() {
+		pendingArea = ""
+		areaHandled <- struct{}{}
+	}
 	ending := false
 	ackPending := func() error {
 		if pending == 0 {
@@ -453,12 +506,42 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 		return nil
 	}
 	go func() {
-		select {
-		case <-ctx.Done():
-		case <-done:
-			if ctx.Err() == nil {
-				stopped <- nil
-				return
+	controls:
+		for {
+			select {
+			case <-ctx.Done():
+				break controls
+			case <-done:
+				if ctx.Err() == nil {
+					stopped <- nil
+					return
+				}
+				break controls
+			case <-areaHandled:
+				areaCommands = watch.areas.commands
+			case command, ok := <-areaCommands:
+				if !ok {
+					areaCommands = nil
+					continue
+				}
+				if ctx.Err() != nil {
+					break controls
+				}
+				sendMu.Lock()
+				if command.err != nil {
+					printError(watch.areas.stderr, command.err, watch.json)
+					sendMu.Unlock()
+					continue
+				}
+				pendingArea = command.clause
+				err := areaSender.ReplaceWatchAreas("WATCH" + pendingArea)
+				sendMu.Unlock()
+				if err != nil {
+					_ = stream.Close()
+					stopped <- &watchConnectionError{fmt.Errorf("WATCH AREA: %w", err)}
+					return
+				}
+				areaCommands = nil
 			}
 		}
 		sendMu.Lock()
@@ -484,12 +567,47 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 	for {
 		push, err := stream.ReadWatch()
 		if err != nil {
+			var server *chunkclient.ServerError
+			if areaHandled != nil && errors.As(err, &server) && server.Code == "INVALID_ARGUMENT" {
+				sendMu.Lock()
+				if pendingArea != "" {
+					if ctx.Err() == nil {
+						printError(watch.areas.stderr, err, watch.json)
+					}
+					finishArea()
+					sendMu.Unlock()
+					continue
+				}
+				sendMu.Unlock()
+			}
 			readFailed = true
 			return &watchConnectionError{err}
 		}
 
 		if push.Kind == chunkclient.KindSimple && push.Text == "OK" && ctx.Err() != nil {
 			return nil
+		}
+		if push.Kind == chunkclient.KindMap && areaHandled != nil {
+			sendMu.Lock()
+			clause := pendingArea
+			sendMu.Unlock()
+			if clause == "" {
+				return errors.New("WATCH: unexpected area reply")
+			}
+			if ctx.Err() == nil {
+				position, err := printWatchAreaReply(stdout, push, watch.json)
+				if err != nil {
+					return err
+				}
+				watch.areas.current = clause
+				if watch.delivered != nil {
+					*watch.delivered = position
+				}
+			}
+			sendMu.Lock()
+			finishArea()
+			sendMu.Unlock()
+			continue
 		}
 		if push.Kind != chunkclient.KindPush {
 			return fmt.Errorf("WATCH: expected a push, got %s", push.Kind)
@@ -515,7 +633,10 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 			continue
 		}
 		kind := string(push.Items[0].Bulk)
-		if watch.delivered != nil && (kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" || watch.catalog && kind == "catalog") {
+		if watch.delivered != nil && watch.catalog && kind == "resync" {
+			// The next catalog push is the snapshot. Resume only once it was printed.
+			*watch.delivered = watchPosition{}
+		} else if watch.delivered != nil && (kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" || watch.catalog && kind == "catalog") {
 			revision, _ := push.Items[2].Uint64()
 			*watch.delivered = watchPosition{Epoch: string(push.Items[1].Bulk), Revision: revision}
 		}
@@ -798,6 +919,13 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 				return err
 			}
 			fields = append(fields, jsonField{"commit_time_ms", timestamp}, jsonField{"user", user}, jsonField{"schema_version", version}, jsonField{"chunks", chunks}, jsonField{"tag", tag}, jsonField{"txn", txn})
+			messages, err := watchMessages(&out, items, 9)
+			if err != nil {
+				return err
+			}
+			if messages != nil {
+				fields = append(fields, jsonField{"messages", messages})
+			}
 			break
 		}
 		fmt.Fprintf(&out, "change revision %d time_ms %d user %s\n", revision, timestamp, userText)
@@ -844,6 +972,13 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			}
 		}
 		fields = append(fields, jsonField{"tag", tag}, jsonField{"txn", txn}, jsonField{"chunk_changes", changes})
+		messages, err := watchMessages(&out, items, 10)
+		if err != nil {
+			return err
+		}
+		if messages != nil {
+			fields = append(fields, jsonField{"messages", messages})
+		}
 	case "catalog":
 		if len(items) < 7 || items[5].Kind != chunkclient.KindArray {
 			return errors.New("WATCH: invalid catalog event")

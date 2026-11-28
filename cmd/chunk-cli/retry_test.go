@@ -109,6 +109,55 @@ func TestWatchReconnectPreservesAfterIdentifiers(t *testing.T) {
 	}
 }
 
+func TestCatalogWatchReconnectResumesAndRebuilds(t *testing.T) {
+	resync := ">5\r\n" + watchWireBulk("resync") + watchWireBulk(watchEpoch) + ":4\r\n_\r\n_\r\n"
+	snapshot := ">7\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) + ":4\r\n:123\r\n_\r\n*0\r\n_\r\n"
+	uri, done := retryFixture(t, [][]retryExchange{
+		{{"WATCH CATALOG AFTER " + watchEpoch + " 1", "+OK " + watchEpoch + " 1\r\n" + fixtureProgressWire(2)}},
+		{{"WATCH CATALOG AFTER " + watchEpoch + " 2", "+OK " + watchEpoch + " 4\r\n" + resync}},
+		{{"WATCH CATALOG", "+OK " + watchEpoch + " 4\r\n" + snapshot + fixtureProgressWire(5)}, {"UNWATCH", "+OK\r\n"}},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	watch, err := parseWatchArgs([]string{"--catalog", "--after", watchEpoch + ":1"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &retryProgressOutput{cancel: cancel, revision: 5}
+	if err := runWatch(ctx, globalOptions{URI: uri, Timeout: time.Second}, watch, console{}, out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "catalog revision 4 ") != 1 || !strings.Contains(out.String(), "resync "+watchEpoch+":4") {
+		t.Fatal(out.String())
+	}
+	waitSlotServer(t, done)
+}
+
+func TestAreaWatchReconnectUsesConfirmedAreas(t *testing.T) {
+	const replacement = "WATCH AREA 1 0 TO 1 0"
+	uri, done := retryFixture(t, [][]retryExchange{
+		{{"DESCRIBE world", foundationDescribeWire()}},
+		{{"WATCH world AREA 0 0 TO 0 0", "+OK " + watchEpoch + " 1\r\n"},
+			{replacement, watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":2\r\n")}},
+		{{"WATCH world AREA 1 0 TO 1 0 AFTER " + watchEpoch + " 2", "+OK " + watchEpoch + " 2\r\n" + fixtureProgressWire(3)}, {"UNWATCH", "+OK\r\n"}},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	watch, err := parseWatchArgs([]string{"world", "--area", "0,0,0,0", "--area-input"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &retryProgressOutput{cancel: cancel, revision: 3}
+	term := console{in: strings.NewReader(replacement + "\n"), out: io.Discard}
+	if err := runWatch(ctx, globalOptions{URI: uri, Timeout: time.Second}, watch, term, out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "area "+watchEpoch+":2\n") != 1 {
+		t.Fatal(out.String())
+	}
+	waitSlotServer(t, done)
+}
+
 // A resumed WATCH names the projected column IDs as they are now. A lost
 // description connection is retried like a lost stream.
 func TestWatchReconnectRenamesProjectedColumns(t *testing.T) {

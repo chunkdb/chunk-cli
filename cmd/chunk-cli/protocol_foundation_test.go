@@ -74,6 +74,8 @@ func TestFoundationReadMetadataWire(t *testing.T) {
 		{"GET BLOCK 0 0 FROM world WITH VERSION WITH SCHEMA", "*4\r\n_\r\n:1\r\n_\r\n%0\r\n", `{"version":null,"schema_version":1,"values":null}`, 0},
 		{"GET BLOCK 0 0 FROM world COLUMNS v WITH SCHEMA WITH VERSION", "*3\r\n(18446744073709551615\r\n:1\r\n*2\r\n:7\r\n$9\r\nextension\r\n", `{"version":"18446744073709551615","schema_version":1,"values":{"v":7}}`, 0},
 		{"GET AREA 0 0 TO 0 0 FROM world WITH SCHEMA", "*2\r\n:1\r\n*0\r\n", `{"schema_version":1,"entries":[]}`, 0},
+		{"GET AREA 0 0 TO 0 0 FROM world WHERE v > 9 WITH SCHEMA", "*2\r\n:1\r\n*0\r\n", `{"schema_version":1,"entries":[]}`, 0},
+		{"GET BLOCKS -1 0 TO 1 0 FROM world COLUMNS v WHERE v > 9 WITH SCHEMA", "*2\r\n:1\r\n*0\r\n", `{"schema_version":1,"entries":[]}`, 0},
 		{"GET BLOCK 0 0 FROM world WITH SCHEMA", "*2\r\n:2\r\n*1\r\n:7\r\n", "", 2},
 	} {
 		t.Run(tc.statement, func(t *testing.T) {
@@ -96,7 +98,7 @@ func foundationSchemaPush() string {
 }
 
 func foundationChunksPush(revision int) string {
-	return ">10\r\n" + watchWireBulk("chunks") + watchWireBulk(watchEpoch) + fmt.Sprintf(":%d\r\n(18446744073709551615\r\n_\r\n:1\r\n*1\r\n*5\r\n:-2\r\n:3\r\n(18446744073709551615\r\n$2\r\nxy\r\n_\r\n_\r\n(18446744073709551615\r\n%%0\r\n", revision)
+	return ">9\r\n" + watchWireBulk("chunks") + watchWireBulk(watchEpoch) + fmt.Sprintf(":%d\r\n(18446744073709551615\r\n_\r\n:1\r\n*1\r\n*5\r\n:-2\r\n:3\r\n(18446744073709551615\r\n$2\r\nxy\r\n_\r\n_\r\n(18446744073709551615\r\n", revision)
 }
 
 func TestFoundationWatchACKWire(t *testing.T) {

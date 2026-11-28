@@ -43,6 +43,8 @@ func TestParseMigrationsRejectsInvalidFiles(t *testing.T) {
 		"-- migrate: a\nDROP TABLE w\n-- migrate: a\nDROP TABLE w", "-- migrate: a\nPING", "-- migrate: a\nMIGRATE 'b' DROP TABLE w",
 		"-- migrate: a\nCREATE USER bot VERIFIER $1", "-- migrate: a\nALTER TABLE w ADD COLUMN text text(8) DEFAULT $1",
 		"-- migrate: a\nDROP TABLE w; DROP TABLE z", "-- migrate: a\nALTER TABLE w ADD COLUMN t text(8) DEFAULT 'a\nb'",
+		"-- migrate: a\nALTER TABLE w ADD COLUMN a u8;", "-- migrate: a\nALTER TABLE w ADD COLUMN a u8;; ALTER TABLE w ADD COLUMN b u8",
+		"-- migrate: a\nALTER TABLE w ADD COLUMN a u8; PING", "-- migrate: a\n" + strings.Repeat("ALTER TABLE w ADD COLUMN a u8; ", 64) + "ALTER TABLE w ADD COLUMN b u8",
 		"-- migrate: a\nDROP TA\rBLE w", "-- migrate: a\nDROP TABLE w\x00", "-- migrate: a\nDROP TABLE " + strings.Repeat("a", 65536),
 	} {
 		if _, err := parseMigrations(strings.NewReader(text)); err == nil {
@@ -52,6 +54,19 @@ func TestParseMigrationsRejectsInvalidFiles(t *testing.T) {
 	if _, err := parseMigrations(errorMigrationReader{}); err == nil || !strings.Contains(err.Error(), "broken input") {
 		t.Fatalf("reader error: %v", err)
 	}
+}
+
+func TestMigrationUnitWire(t *testing.T) {
+	const first = "ALTER TABLE w ADD COLUMN name text(16) DEFAULT 'a; b'"
+	const second = "ALTER TABLE w ADD COLUMN n u8"
+	file := migrationFile(t, "-- migrate: unit\n"+first+";\n"+second+"\n")
+	uri, done := fakeMigrationServer(t, []string{"MIGRATE 'unit' " + first + "; " + second}, []string{"+applied\r\n"})
+	var out, stderr bytes.Buffer
+	code := run([]string{"--uri", uri, "--json", "migrate", file}, strings.NewReader(""), &out, &stderr)
+	if code != 0 || out.String() != "{\"name\":\"unit\",\"status\":\"applied\"}\n" || stderr.Len() != 0 {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	waitSlotServer(t, done)
 }
 
 type errorMigrationReader struct{}

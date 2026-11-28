@@ -100,7 +100,21 @@ func classifyScan(statement string) statementInfo {
 			}
 		case tokenIs(tokens, i, "WHERE"):
 			info.scanWhere = true
-			i = scanConditionEnd(tokens, i+1)
+			i = conditionEnd(tokens, i+1, scanOptionAt)
+		case tokenIs(tokens, i, "BLOCKS"):
+			start := i + 1
+			i = start
+			for i < len(tokens) && !scanOptionAt(tokens, i) {
+				i++
+			}
+			if info.scanArea != nil {
+				return statementInfo{}
+			}
+			info.scanArea = parseAreaSelector(tokens[start:i])
+			if info.scanArea == nil || info.scanArea.around {
+				return statementInfo{}
+			}
+			info.blockSelection = true
 		default:
 			return statementInfo{}
 		}
@@ -110,10 +124,10 @@ func classifyScan(statement string) statementInfo {
 
 // A trailing option starts at the top level, after an expression operand.
 // An option word can also be a column name, including after an operator.
-func scanConditionEnd(tokens []string, start int) int {
+func conditionEnd(tokens []string, start int, optionAt func([]string, int) bool) int {
 	depth := 0
 	for i := start; i < len(tokens); i++ {
-		if depth == 0 && i > start && canEndScanCondition(tokens[i-1]) && scanOptionAt(tokens, i) {
+		if depth == 0 && i > start && canEndScanCondition(tokens[i-1]) && optionAt(tokens, i) {
 			return i
 		}
 		switch tokens[i] {
@@ -129,7 +143,14 @@ func scanConditionEnd(tokens []string, start int) int {
 func scanOptionAt(tokens []string, i int) bool {
 	return tokenIs(tokens, i, "WITH") && tokenIs(tokens, i+1, "DATA") ||
 		tokenIs(tokens, i, "AFTER") || tokenIs(tokens, i, "SINCE") ||
-		tokenIs(tokens, i, "LIMIT") || tokenIs(tokens, i, "COLUMNS") || tokenIs(tokens, i, "WHERE")
+		tokenIs(tokens, i, "LIMIT") || tokenIs(tokens, i, "COLUMNS") || tokenIs(tokens, i, "WHERE") ||
+		tokenIs(tokens, i, "BLOCKS")
+}
+
+func areaOptionAt(tokens []string, i int) bool {
+	return tokenIs(tokens, i, "WITH") && tokenIs(tokens, i+1, "SCHEMA") ||
+		tokenIs(tokens, i, "AFTER") || tokenIs(tokens, i, "LIMIT") ||
+		tokenIs(tokens, i, "SCALE") || tokenIs(tokens, i, "COLUMNS") || tokenIs(tokens, i, "WHERE")
 }
 
 func canEndScanCondition(token string) bool {

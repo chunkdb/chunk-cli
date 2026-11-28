@@ -124,6 +124,33 @@ Schema, resync, catalog and unknown events are not ACK-eligible.
 Unknown push kinds are fully decoded and ignored without consuming an ordinary reply.
 Resync includes nullable `parent_epoch` and `fork_revision` for lineage checks.
 
+## Replace the watched areas
+
+Start an ordinary table watch with `--area-input` to send WATCH AREA controls on the same connection. Type or pipe one control per line. End of input leaves the watch running.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" watch world --area 0,0,0,0 --area-input
+```
+
+```cql
+WATCH AREA 1 0 TO 1 0, AREA 3 0 TO 3 0
+```
+
+The reply is `area <epoch>:<revision>` after the old areas' pushes and before changes for the new areas. With `--json` it is `{"type":"area","position":{"epoch":"…","revision":…}}`.
+A refused replacement prints the error to stderr and keeps the old areas. Reconnection uses the last confirmed areas.
+
+## Publish a message
+
+SET BLOCK, DELETE BLOCK and SET CHUNK take `PUBLISH 'channel' <message>` after their other clauses. The message can be text, bytes or a binary parameter. A write with PUBLISH commits even if its data stay the same. A transaction can publish one message at COMMIT.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --in message.bin "SET BLOCK 0 0 IN world kind = 1 PUBLISH 'world.updated' \$1"
+```
+
+Use `--in 2=message.bin` and `PUBLISH 'world.updated' $2` when a binary SET CHUNK uses `$1` for the chunk form.
+The write returns its usual reply. A change or chunks event with a message prints a `message <channel>: x'hex'` line. JSON adds `messages` with `{channel,message}` objects and hex-encoded payloads.
+For area watches, the server drops the message if the commit has no data in the watched areas.
+
 ## Watch the catalog
 
 `watch --catalog` streams changes to tables, users and slots with WATCH CATALOG.
@@ -143,11 +170,11 @@ catalog revision <revision> time_ms <time-ms> user admin
   drop slot consumer on world
 ```
 
-The first event holds the whole catalog: start your copy from it.
+Without `--after`, the first event holds the whole catalog. Start your copy from it.
 Each later event prints one `action kind name` line per change, with `on <table>` for a slot, and names the user whose statement made it.
 `--json` prints each event with the `data` of each change: the DESCRIBE map of a table, the SHOW USERS map of a user, and a slot's filters and owner.
 A `resync` line means the watch fell behind; the whole catalog follows it, so start your copy over from it.
-`--catalog` takes only `--json` and `--no-reconnect`; a reconnect starts again from the whole catalog.
+Pass `--after <epoch:revision>` to resume from a retained catalog event or progress position. Reconnects resume from the last printed event or progress, and request the full catalog if interrupted between resync and its snapshot.
 See the server's [WATCH CATALOG](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#watch-catalog) reference for the event rules.
 
 ## If it fails

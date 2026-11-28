@@ -120,6 +120,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	statement := strings.Join(rest, " ")
+	if len(rest) > 1 && strings.EqualFold(rest[0], "backup") && rest[1] == "--stream" {
+		if len(rest) != 3 || rest[2] == "" || opts.Statement.out != "" {
+			return fail(errors.New("usage: chunk-cli [options] backup --stream <file>"))
+		}
+		opts.Statement.out = rest[2]
+		statement = "BACKUP STREAM"
+	}
 	if control := txnControlOf(statement); !shell && control != txnNone {
 		return fail(fmt.Errorf("%s runs in the shell (chunk-cli shell): a transaction lives on one connection, and a one-shot statement closes its connection", control))
 	}
@@ -321,11 +328,15 @@ A line may start with --json, --blocks, --in <file>, --in <n>=<file>,
 --out <file> or --new-password-file <file>.
 
 Data
-  GET BLOCK, SET BLOCK, DELETE BLOCK, GET CHUNK, SET CHUNK, GET AREA,
-  AGGREGATE, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS
+  GET BLOCK, SET BLOCK, DELETE BLOCK, GET CHUNK, SET CHUNK, GET AREA [WHERE],
+  GET BLOCKS, AGGREGATE CHUNK|AREA|BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES,
+  SHOW TABLE STATS
+  SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH.
 Tables and migrations
   CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES,
   SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE, MIGRATE, SHOW MIGRATIONS
+  MIGRATE separates steps of one unit with semicolons.
+  SHOW STATUS prints frozen when a fenced table's durable slot frontier stops.
 Transactions
   BEGIN [READ ONLY], COMMIT, ROLLBACK
   The chunk*> prompt marks an open transaction. COMMIT publishes its writes.
@@ -333,11 +344,13 @@ Users
   CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS
   PASSWORD and ADD PASSWORD take a password and send its verifier.
 Feeds
-  CREATE SLOT, DROP SLOT, SHOW SLOTS
-  Use chunk-cli watch <table> for WATCH and watch --catalog for WATCH CATALOG.
+  CREATE SLOT (including several areas), DROP SLOT, SHOW SLOTS, APPLY $1
+  Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
+  Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
   A slot watch sends ACK as it prints events. Ctrl-C sends UNWATCH.
 Server
-  PING, FLUSH WAL, SHOW METRICS, BACKUP TO, RESTORE TABLE, RELOAD TLS,
+  PING, FLUSH WAL, SHOW METRICS, BACKUP TO, --out <file> BACKUP STREAM,
+  RESTORE TABLE, RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION
   HELLO and AUTH are handled when the CLI connects.
 `
@@ -350,7 +363,8 @@ Usage:
   chunk-cli [options] shell
   chunk-cli [options] transaction <file>
   chunk-cli [options] watch [<table>] [watch options]
-  chunk-cli [options] watch --catalog [--json] [--no-reconnect]
+  chunk-cli [options] watch --catalog [--after <epoch:revision>] [--json] [--no-reconnect]
+  chunk-cli [options] backup --stream <file>
   chunk-cli [options] migrate <file>
   chunk-cli [options] migrations
   chunk-cli version | help
@@ -373,7 +387,7 @@ Options:
   --blocks                  print the values of every present block of a chunk
   --in <file>               send parameter $1; SET CHUNK needs known column types
   --in <n>=<file>           send parameter $n; repeat for several, from $1 on
-  --out <file>              write the reply's bytes to the file (GET CHUNK)
+  --out <file>              save reply bytes (such as GET CHUNK or BACKUP STREAM)
   --new-password-file <file>
                             the password of CREATE USER <name> PASSWORD and
                             ALTER USER <name> [ADD] PASSWORD (asked for on a terminal)
@@ -385,6 +399,7 @@ Watch options:
   --area <cx0,cy0,cx1,cy1>   inclusive chunk rectangle; three-axis tables take
                             cx0,cy0,cz0,cx1,cy1,cz1
                             (repeat for several areas)
+  --area-input              read WATCH AREA statements from stdin
   --columns <a,b>           projected columns
   --no-before               omit before rows
   --chunks                  stream committed chunk forms

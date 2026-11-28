@@ -1,0 +1,100 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func backupContainerFixture() (inventory, payload, tableManifest, trailer []byte) {
+	inventory = []byte("CKST")
+	inventory = binary.LittleEndian.AppendUint16(inventory, 1)
+	inventory = binary.LittleEndian.AppendUint16(inventory, 0)
+	inventory = binary.LittleEndian.AppendUint64(inventory, 123)
+	inventory = binary.LittleEndian.AppendUint32(inventory, 1)
+	inventory = binary.LittleEndian.AppendUint32(inventory, 2)
+	inventory = binary.LittleEndian.AppendUint32(inventory, 5)
+	inventory = append(inventory, "world"...)
+	inventory = append(inventory, []byte("0123456789abcdef")...)
+	inventory = binary.LittleEndian.AppendUint64(inventory, 7)
+	inventory = binary.LittleEndian.AppendUint32(inventory, uint32(len("chunkdb.manifest")))
+	inventory = append(inventory, "chunkdb.manifest"...)
+	payload = []byte{0, '\r', '\n', '$', 255}
+	inventory = binary.LittleEndian.AppendUint64(inventory, uint64(len(payload)))
+	inventory = binary.LittleEndian.AppendUint32(inventory, crc32.ChecksumIEEE(payload))
+	path := "tables/world/table.manifest"
+	tableManifest = binary.LittleEndian.AppendUint32(nil, uint32(len(path)))
+	tableManifest = append(tableManifest, path...)
+	tableManifest = binary.LittleEndian.AppendUint64(tableManifest, 0)
+	tableManifest = binary.LittleEndian.AppendUint32(tableManifest, 0)
+	digest := crc32.Update(crc32.ChecksumIEEE(inventory), crc32.IEEETable, tableManifest)
+	trailer = binary.LittleEndian.AppendUint32([]byte("CKBE"), digest)
+	return inventory, payload, tableManifest, trailer
+}
+
+func TestBackupStreamPublicationWire(t *testing.T) {
+	inventory, payload, tableManifest, trailer := backupContainerFixture()
+	frame := func(data []byte) string { return watchWireBulk(string(data)) }
+	const start = "+BACKUP STREAM\r\n"
+	const end = "$0\r\n\r\n"
+	prefix := start + frame(inventory[:17]) + frame(inventory[17:])
+	files := frame(payload) + frame(tableManifest)
+	body := files + frame(trailer)
+	for _, tc := range []struct {
+		name, wire, failure string
+		code                int
+	}{
+		{"complete", prefix + body + end, "", 0},
+		{"server error", "-ERR BUSY reason=reply_budget backup unavailable\r\n", "reply_budget", 4},
+		{"oversized bulk", start + "$65409\r\n", "invalid backup bulk length", 1},
+		{"bad bulk ending", start + "$1\r\na!\n", "invalid backup bulk terminator", 1},
+		{"bad file checksum", prefix + frame([]byte("wrong")) + frame(trailer) + end, "file \"chunkdb.manifest\" checksum mismatch", 1},
+		{"bad trailer", prefix + files + frame([]byte("CKBEbad!")) + end, "trailer checksum mismatch", 1},
+		{"early terminator", prefix + files + end, "read backup trailer", 1},
+		{"missing terminator", prefix + body, "read backup stream terminator", 1},
+		{"truncated terminator", prefix + body + "$0\r\n", "read backup stream terminator", 1},
+		{"trailing payload", prefix + body + frame([]byte("x")) + end, "trailing bytes after backup trailer", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "remote backup.bin")
+			if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			uri, done := retryFixture(t, [][]retryExchange{{{"BACKUP STREAM", tc.wire}}})
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"--uri", uri, "--json", "backup", "--stream", target}, strings.NewReader(""), &stdout, &stderr)
+			waitSlotServer(t, done)
+			if code != tc.code || !strings.Contains(stderr.String(), tc.failure) {
+				t.Fatal(code, stdout.String(), stderr.String())
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []byte("old")
+			if tc.code == 0 {
+				want = bytes.Join([][]byte{inventory, payload, tableManifest, trailer}, nil)
+				if stdout.String() != fmt.Sprintf("{\"file\":%q,\"bytes\":%d,\"tables\":1,\"files\":2}\n", target, len(want)) || stderr.Len() != 0 {
+					t.Fatal(stdout.String(), stderr.String())
+				}
+				if info, err := os.Stat(target); err != nil || info.Mode().Perm()&0077 != 0 {
+					t.Fatal("backup file is not private", info, err)
+				}
+			} else if stdout.Len() != 0 {
+				t.Fatal(stdout.String())
+			}
+			if !bytes.Equal(data, want) {
+				t.Fatalf("destination bytes: %x, want %x", data, want)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatal("temporary backup left behind", entries, err)
+			}
+		})
+	}
+}

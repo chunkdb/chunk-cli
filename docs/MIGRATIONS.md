@@ -1,16 +1,17 @@
 # Apply named schema changes
 
-A migration is a named schema change that the server applies once.
+A migration is a named unit of one or more schema or rights changes that the server applies once.
 Use the connection variables from the [README](../README.md) and an unused `inventory` table name.
 
-1. Write a file with one named step per schema statement.
+1. Give each unit a name. Separate statements in a multi-step unit with semicolons.
 
 ```sh docs-check-shell
 cat > migrations.cql <<'CQL'
 -- migrate: create_inventory
 CREATE TABLE inventory (id u16, name text(32) NULL) CHUNK 2 x 2
 -- migrate: add_stock
-ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0
+ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0;
+ALTER TABLE inventory ADD COLUMN warehouse text(16) NULL
 CQL
 chunk-cli --uri "$CHUNKDB_URI" migrate migrations.cql
 ```
@@ -39,13 +40,13 @@ chunk-cli --uri "$CHUNKDB_URI" migrations
 
 ```output
 1) name = create_inventory, applied_ms = <time-ms>, user = admin, statement = CREATE TABLE inventory (id u16, name text(32) NULL) CHUNK 2 x 2
-2) name = add_stock, applied_ms = <time-ms>, user = admin, statement = ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0
+2) name = add_stock, applied_ms = <time-ms>, user = admin, statement = ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0; ALTER TABLE inventory ADD COLUMN warehouse text(16) NULL
 ```
 
 `<time-ms>` replaces generated timestamps in checked output.
 Run migrations before application statements, including when applications start concurrently.
 Keep applied names and statement text unchanged.
-Add a new named step for later changes.
+Add a new named unit for later changes.
 
 ## File rules
 
@@ -53,22 +54,23 @@ Add a new named step for later changes.
 - Blank lines and full-line `--` comments are ignored.
 - Multiline statements join trimmed lines with one space; quoted values stay on one line.
 - Interior spacing and case form part of the migration identity.
-- Semicolon separators and `$` parameters outside quotes are refused.
+- Each unit takes up to 64 steps. Put `;` between steps and end the last step without it. Parameters outside quotes are refused.
 
 Supported steps are CREATE/ALTER/DROP TABLE, GRANT/REVOKE and CREATE/DROP SLOT.
+All steps in a multi-step unit have one table or grant target. CREATE TABLE can only be the first step, and DROP TABLE needs its own unit.
 Each step requires its statement's rights even when skipped.
-`migrations` lists the records within your rights; `user` is `NULL` without `MANAGES USERS`.
+`migrations` lists one record per unit within your rights, including its full statement text. `user` is `NULL` without `MANAGES USERS`.
 
 ## If it fails
 
 - **MIGRATION_MISMATCH:** an applied name has different text; restore the original step and add a new name.
 - **File error:** fix the reported line before connecting.
-- **Server error:** fix the failing step; earlier applied steps remain committed.
+- **Server error:** fix the failing unit. A validation failure leaves everything in that unit unapplied. Earlier committed units remain applied.
 
-The command stops at the first error and prints its step and server code.
+The command stops at the first error and prints the migration name and server code.
 `MIGRATION_MISMATCH` exits 1; other errors use the [class exit codes](COMMANDS.md#errors).
-`--json` prints `{name,status}` per step or a history array for `migrations`.
+`--json` prints `{name,status}` per unit or a history array for `migrations`.
 
-Raw `MIGRATE 'name' <statement>` also works.
+Raw `MIGRATE 'name' <statement>[; <statement> ...]` also works.
 Lowercase `migrate <file>` selects the file command.
 See [Migrations](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/MIGRATIONS.md) for statement syntax and limits.
