@@ -21,7 +21,11 @@ func TestParseCatalogWatchArgs(t *testing.T) {
 	if opts, err := parseWatchArgs([]string{"--catalog", "--no-reconnect"}, true); err != nil || !opts.json || !opts.noReconnect {
 		t.Fatal(opts, err)
 	}
-	for _, args := range [][]string{{"--catalog", "world"}, {"world", "--catalog"}, {"--catalog", "--slot", "s"}, {"--catalog", "--after", watchEpoch + ":1"}, {"--catalog", "--chunks"}} {
+	if opts, err := parseWatchArgs([]string{"--catalog", "--after", strings.ToUpper(watchEpoch) + ":18446744073709551615"}, false); err != nil ||
+		opts.statement != "WATCH CATALOG AFTER "+watchEpoch+" 18446744073709551615" {
+		t.Fatal(opts, err)
+	}
+	for _, args := range [][]string{{"--catalog", "world"}, {"world", "--catalog"}, {"--catalog", "--slot", "s"}, {"--catalog", "--after", ""}, {"--catalog", "--after", watchEpoch + ":-1"}, {"--catalog", "--chunks"}, {"--catalog", "--area-input"}} {
 		if _, err := parseWatchArgs(args, false); err == nil {
 			t.Error("accepted", args)
 		}

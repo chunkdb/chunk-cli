@@ -17,6 +17,7 @@ func validateStatementReply(statement string, words []string, info statementInfo
 		return nil
 	}
 	verb, _, _ := strings.Cut(words[0], "'")
+	verb, _, _ = strings.Cut(verb, "$")
 	if strings.EqualFold(verb, "SET") || strings.EqualFold(verb, "DELETE") {
 		if inTxn {
 			return chunkclient.ValidateNull(verb, reply)
@@ -36,6 +37,8 @@ func validateStatementReply(statement string, words []string, info statementInfo
 		return chunkclient.ValidateRestoreTable(reply)
 	case "MIGRATE":
 		return chunkclient.ValidateMigration(reply)
+	case "APPLY":
+		return chunkclient.ValidateApply(reply)
 	case "CANCEL":
 		_, err := chunkclient.ParseConnectionControl("CANCEL", "cancelled", reply)
 		return err

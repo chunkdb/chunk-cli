@@ -65,6 +65,11 @@ func startWatchProcessTrusted(t *testing.T, uri, caFile string, args ...string) 
 // startWatchCommand runs `chunk-cli watch <watchArgs>`.
 func startWatchCommand(t *testing.T, uri, caFile string, watchArgs ...string) *watchProcess {
 	t.Helper()
+	return startWatchCommandWithInput(t, uri, caFile, nil, watchArgs...)
+}
+
+func startWatchCommandWithInput(t *testing.T, uri, caFile string, in io.Reader, watchArgs ...string) *watchProcess {
+	t.Helper()
 	p := &watchProcess{lines: make(chan string, 64), done: make(chan error, 1)}
 	global := []string{"-test.run=^TestWatchProcess$", "--", "--uri", uri}
 	if caFile == "" {
@@ -81,6 +86,7 @@ func startWatchCommand(t *testing.T, uri, caFile string, watchArgs ...string) *w
 		p.command.Env = append(p.command.Env, "CHUNKCLI_WATCH_CA="+caFile, "GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
 	}
 	p.command.Stderr = &p.stderr
+	p.command.Stdin = in
 	out, err := p.command.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

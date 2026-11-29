@@ -138,6 +138,36 @@ func TestAreaPageRejectsMalformedWithoutOutput(t *testing.T) {
 	}
 }
 
+func TestBlockSelectionPageUsesChunkCoordinates(t *testing.T) {
+	schema, _, page := areaPageFixture(t)
+	info := classify(`GET BLOCKS -1 2 0 TO 4 2 1 FROM world WHERE (flag = true) LIMIT 2`)
+	if info.areaPage == nil || !info.blockSelection {
+		t.Fatal(info)
+	}
+	info.areaPage.maxChunks = 4096
+	for _, json := range []bool{false, true} {
+		var out bytes.Buffer
+		if err := printAreaPage(&out, schema, info, page, statementOptions{json: json}); err != nil {
+			t.Fatal(err)
+		}
+		want := "after = [-1, 2, 1]"
+		if json {
+			want = `"after":[-1,2,1]`
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Fatal(out.String())
+		}
+	}
+	page.Map[2].Value.Items[0] = watchInt("-2")
+	var out bytes.Buffer
+	if err := printAreaPage(&out, schema, info, page, statementOptions{}); err == nil || out.Len() != 0 {
+		t.Fatal(err, out.String())
+	}
+	if info := classify(`GET BLOCKS 0 0 TO 1 1 FROM world COLUMNS "`); info.kind != statementOther {
+		t.Fatal(info)
+	}
+}
+
 func TestAreaPageEmptyAndExactCursor(t *testing.T) {
 	schema, info, page := areaPageFixture(t)
 	page.Map[0].Value.Items = nil

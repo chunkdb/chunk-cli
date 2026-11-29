@@ -222,6 +222,13 @@ func ValidateMigration(reply Value) error {
 	return nil
 }
 
+func ValidateApply(reply Value) error {
+	if err := ValidateMigration(reply); err != nil {
+		return fmt.Errorf("APPLY: %w", err)
+	}
+	return nil
+}
+
 func ValidateMigrations(reply Value) error {
 	const statement = "SHOW MIGRATIONS"
 	if reply.Kind != KindArray {

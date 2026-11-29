@@ -42,7 +42,8 @@ func printError(w io.Writer, err error, json bool) int {
 		for _, key := range names {
 			var value any = server.Keys[key]
 			switch key {
-			case "current", "expected", "actual", "revision", "connection_id", "retry_after_ms":
+			case "current", "expected", "actual", "revision", "connection_id", "retry_after_ms",
+				"available", "used", "limit", "required", "max_disk_bytes":
 				if number, valid := server.UintKey(key); valid {
 					value = number
 				}

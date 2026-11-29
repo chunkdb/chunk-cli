@@ -126,6 +126,11 @@ func TestDocSlotTranscript(t *testing.T) {
 		watchBulk("no_before"), chunkclient.Value{Kind: chunkclient.KindBool},
 		watchBulk("chunks"), chunkclient.Value{Kind: chunkclient.KindBool},
 	)
+	partition := foundationMapValue(
+		watchBulk("partition"), watchInt("0"), watchBulk("acked"), watchInt("2"),
+		watchBulk("attached"), chunkclient.Value{Kind: chunkclient.KindBool},
+		watchBulk("peer"), null, watchBulk("last_ack_ms"), null,
+	)
 	slot := foundationMapValue(
 		watchBulk("table"), watchBulk("world"), watchBulk("name"), watchBulk("consumer"),
 		watchBulk("epoch"), watchBulk(watchEpoch), watchBulk("acked"), watchInt("2"),
@@ -134,7 +139,7 @@ func TestDocSlotTranscript(t *testing.T) {
 		watchBulk("peer"), null, watchBulk("last_ack_ms"), null,
 		watchBulk("lost"), chunkclient.Value{Kind: chunkclient.KindBool},
 		watchBulk("lost_reason"), null, watchBulk("filters"), filters,
-		watchBulk("owner"), watchBulk("admin"),
+		watchBulk("owner"), watchBulk("admin"), watchBulk("partitions"), watchArray(partition),
 	)
 	var out bytes.Buffer
 	if err := printReply(&out, watchArray(slot), statementOptions{}); err != nil {
@@ -168,6 +173,7 @@ func TestDocSlotTranscript(t *testing.T) {
 		{"no_before = false", "no_before = true"}, {"chunks = false", "chunks = true"},
 		{"lost_reason = NULL", "lost_reason = schema_filter"},
 		{"owner = admin", "owner = reader"},
+		{"partition = 0, acked = 2", "partition = 0, acked = 3"},
 	} {
 		changed := strings.Replace(out.String(), replacement[0], replacement[1], 1)
 		want := strings.Replace(expected, replacement[0], replacement[1], 1)

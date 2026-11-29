@@ -12,6 +12,13 @@ import (
 // classifyReturning recognizes SET BLOCK and DELETE BLOCK with RETURNING,
 // whose rows are decoded by the table's columns.
 func classifyReturning(tokens []string) statementInfo {
+	// PUBLISH follows RETURNING. A column named publish is still a column.
+	for i := len(tokens) - 3; i > 5; i-- {
+		if tokenIs(tokens, i, "PUBLISH") && strings.HasPrefix(tokens[i+1], "'") {
+			tokens = tokens[:i]
+			break
+		}
+	}
 	keyword := func(i int) string {
 		if i < len(tokens) {
 			return strings.ToUpper(tokens[i])

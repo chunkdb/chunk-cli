@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -117,6 +118,44 @@ func TestCLIWatchCatalog(t *testing.T) {
 	j.interrupt(t)
 
 	s.fails(t, "takes no table", "watch", "--catalog", "world")
+}
+
+func TestCLIWatchCatalogAfter(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (kind u8) CHUNK 2 x 2")
+	watch := startWatchCommand(t, s.uri, "", "--catalog", "--json")
+	var start struct {
+		Type     string
+		Position struct {
+			Epoch    string
+			Revision uint64
+		}
+	}
+	if err := json.Unmarshal([]byte(watch.line(t)), &start); err != nil || start.Type != "start" {
+		t.Fatal(start, err)
+	}
+	if line := watch.line(t); !strings.Contains(line, `"name":"world"`) {
+		t.Fatal(line)
+	}
+	s.ok(t, "CREATE TABLE newer (kind u8) CHUNK 2 x 2")
+	for !strings.Contains(watch.line(t), `"name":"newer"`) {
+	}
+	position := fmt.Sprintf("%s:%d", start.Position.Epoch, start.Position.Revision)
+	resumed := startWatchCommand(t, s.uri, "", "--catalog", "--json", "--after", position)
+	if line := resumed.line(t); !strings.Contains(line, `"type":"start"`) {
+		t.Fatal(line)
+	}
+	for {
+		line := resumed.line(t)
+		if strings.Contains(line, `"type":"resync"`) || strings.Contains(line, `"name":"world"`) {
+			t.Fatal("resumed watch replayed a snapshot", line)
+		}
+		if strings.Contains(line, `"name":"newer"`) {
+			break
+		}
+	}
+	resumed.interrupt(t)
+	watch.interrupt(t)
 }
 
 func containsLine(lines []string, want string) bool {

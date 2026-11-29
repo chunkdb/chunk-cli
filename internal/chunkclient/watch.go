@@ -15,13 +15,11 @@ func (c *Client) BeginWatch(statement string) (string, error) {
 		return "", err
 	}
 	if reply.Kind == KindMap {
-		epoch, present := reply.Lookup("epoch")
-		revision, found := reply.Lookup("revision")
-		number, err := revision.Uint64()
-		if !present || epoch.Kind != KindBulk || !ValidEpoch(string(epoch.Bulk)) || !found || err != nil {
-			return "", fmt.Errorf("WATCH: invalid start position map")
+		epoch, revision, err := WatchPositionMap(reply)
+		if err != nil {
+			return "", err
 		}
-		reply = Value{Kind: KindSimple, Text: "OK " + string(epoch.Bulk) + " " + strconv.FormatUint(number, 10)}
+		reply = Value{Kind: KindSimple, Text: "OK " + epoch + " " + strconv.FormatUint(revision, 10)}
 	}
 	if reply.Kind != KindSimple {
 		return "", fmt.Errorf("WATCH: expected a start position, got %s", reply.Kind)
@@ -32,8 +30,39 @@ func (c *Client) BeginWatch(statement string) (string, error) {
 	return reply.Text, nil
 }
 
-// ReadWatch reads the next push or UNWATCH acknowledgement. One caller owns
-// reads; EndWatch may run concurrently to interrupt an idle watch.
+func WatchPositionMap(reply Value) (string, uint64, error) {
+	if err := validateReplyFields("WATCH position", reply,
+		replyField{"epoch", replyEpoch, false}, replyField{"revision", replyUint, false},
+	); err != nil {
+		return "", 0, err
+	}
+	epoch, _ := reply.Lookup("epoch")
+	revision, _ := reply.Lookup("revision")
+	number, _ := revision.Uint64()
+	return string(epoch.Bulk), number, nil
+}
+
+// ReplaceWatchAreas sends an already parsed WATCH AREA command. The watch
+// reader receives the position map after the pushes for the old areas.
+func (c *Client) ReplaceWatchAreas(statement string) error {
+	request := Request{Statement: statement}
+	if err := c.checkRequest(request); err != nil {
+		return err
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
+		return err
+	}
+	if err := writeRequest(c.writer, request); err != nil {
+		return err
+	}
+	if err := c.writer.Flush(); err != nil {
+		return err
+	}
+	return c.conn.SetWriteDeadline(time.Time{})
+}
+
+// ReadWatch reads the next push or control acknowledgement. One caller owns
+// reads and serializes the writers separately.
 func (c *Client) ReadWatch() (Value, error) {
 	for {
 		value, err := readReply(c.reader)

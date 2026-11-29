@@ -74,6 +74,8 @@ func TestFoundationReadMetadataWire(t *testing.T) {
 		{"GET BLOCK 0 0 FROM world WITH VERSION WITH SCHEMA", "*4\r\n_\r\n:1\r\n_\r\n%0\r\n", `{"version":null,"schema_version":1,"values":null}`, 0},
 		{"GET BLOCK 0 0 FROM world COLUMNS v WITH SCHEMA WITH VERSION", "*3\r\n(18446744073709551615\r\n:1\r\n*2\r\n:7\r\n$9\r\nextension\r\n", `{"version":"18446744073709551615","schema_version":1,"values":{"v":7}}`, 0},
 		{"GET AREA 0 0 TO 0 0 FROM world WITH SCHEMA", "*2\r\n:1\r\n*0\r\n", `{"schema_version":1,"entries":[]}`, 0},
+		{"GET AREA 0 0 TO 0 0 FROM world WHERE v > 9 WITH SCHEMA", "*2\r\n:1\r\n*0\r\n", `{"schema_version":1,"entries":[]}`, 0},
+		{"GET BLOCKS -1 0 TO 1 0 FROM world COLUMNS v WHERE v > 9 WITH SCHEMA", "*2\r\n:1\r\n*0\r\n", `{"schema_version":1,"entries":[]}`, 0},
 		{"GET BLOCK 0 0 FROM world WITH SCHEMA", "*2\r\n:2\r\n*1\r\n:7\r\n", "", 2},
 	} {
 		t.Run(tc.statement, func(t *testing.T) {
@@ -96,7 +98,7 @@ func foundationSchemaPush() string {
 }
 
 func foundationChunksPush(revision int) string {
-	return ">10\r\n" + watchWireBulk("chunks") + watchWireBulk(watchEpoch) + fmt.Sprintf(":%d\r\n(18446744073709551615\r\n_\r\n:1\r\n*1\r\n*5\r\n:-2\r\n:3\r\n(18446744073709551615\r\n$2\r\nxy\r\n_\r\n_\r\n(18446744073709551615\r\n%%0\r\n", revision)
+	return ">9\r\n" + watchWireBulk("chunks") + watchWireBulk(watchEpoch) + fmt.Sprintf(":%d\r\n(18446744073709551615\r\n_\r\n:1\r\n*1\r\n*5\r\n:-2\r\n:3\r\n(18446744073709551615\r\n$2\r\nxy\r\n_\r\n_\r\n(18446744073709551615\r\n", revision)
 }
 
 func TestFoundationWatchACKWire(t *testing.T) {
@@ -169,15 +171,20 @@ func TestFoundationWatchNestedExtensionsAndChunkMetadata(t *testing.T) {
 	}
 	block := watchArray(watchArray(watchInt("-9007199254740992"), watchInt("1"), null), watchInt("0"), watchInt("2"), null, watchArray(watchBulk("raw"), null), null)
 	chunk := watchArray(watchInt("-2"), watchInt("0"), watchInt("2"), null, watchArray(watchBulk("meta"), null), null)
-	event := watchPush("change", watchInt("1"), null, watchInt("1"), watchArray(block), watchBulk("\x00\xff"), chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: "18446744073709551615"}, watchArray(chunk), null)
+	messages := watchArray(watchArray(watchBulk("world.updated"), watchBulk("\x00\xff")))
+	event := watchPush("change", watchInt("1"), null, watchInt("1"), watchArray(block), watchBulk("\x00\xff"),
+		chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: "18446744073709551615"}, watchArray(chunk), messages, watchBulk("future-change-field"))
 	out.Reset()
 	if err := printWatchEvent(&out, event, true, schemas, fetch, metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"x":["-9007199254740992",1],"y":0,"z":2`, `"after":{"value":"726177"}`, `"chunk_changes":[{"cx":-2,"cy":0,"cz":2,"before":null,"after":{"value":"6d657461"}}]`, `"tag":"00ff","txn":"18446744073709551615"`} {
+	for _, want := range []string{`"x":["-9007199254740992",1],"y":0,"z":2`, `"after":{"value":"726177"}`, `"chunk_changes":[{"cx":-2,"cy":0,"cz":2,"before":null,"after":{"value":"6d657461"}}]`, `"tag":"00ff","txn":"18446744073709551615"`, `"messages":[{"channel":"world.updated","message":"00ff"}]`} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "future-change-field") {
+		t.Fatal("unknown change field printed", out.String())
 	}
 	out.Reset()
 	if err := printWatchEvent(&out, event, false, schemas, fetch, metadata); err != nil || !strings.Contains(out.String(), "chunk metadata -2 0 2: (absent) -> {value = x'6d657461'}") {
