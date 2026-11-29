@@ -69,10 +69,8 @@ For example, `--hello-option client_name=importer` names the connection.
 `default_tag` accepts at most 256 bytes.
 
 HELLO reports applied options in `options` and unapplied options, including unknown names, in `not_applied`.
-Currently, `client_name` and `statement_timeout_ms` are applied; `default_tag` reports `implementation_pending`.
-Unapplied options do not change statement behavior.
-`features` lists supported protocol capabilities; it does not list enabled storage features.
-For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
+The server applies `client_name` and `statement_timeout_ms`. It applies `default_tag` when the data directory has `write_tags` enabled. Otherwise it reports `feature_disabled` for `default_tag` in `not_applied`. Reconnect after enabling the feature to apply the tag.
+`features` lists supported protocol capabilities. For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
 
 ## If it fails
 
@@ -80,7 +78,7 @@ For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `A
 - **TLS error:** check the URI scheme and certificate settings.
 - **Connection closed or reset before the reply:** use `chunks://` for a TLS server.
 - **AUTH_REQUIRED:** supply a user and password.
-- **AUTH_FAILED:** check the user and the password from `--password-file`, the URI or `CHUNKDB_PASSWORD`.
+- **AUTH_FAILED:** check the user and the password from `--password-file`, the URI or `CHUNKDB_PASSWORD`. On the last failed login attempt, `reason=auth_failure_limit` closes the connection and `login_reason` identifies the underlying failure.
 
 Without a user, the connection succeeds only when the server disables authentication.
 For example, omitting the user from the connection URI prints this error and exits 1:

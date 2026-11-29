@@ -116,4 +116,12 @@ func TestChunkModelWorldCoordinateOverflowOutput(t *testing.T) {
 	if !strings.Contains(out.String(), `"x":["9223372036854775807",1]`) {
 		t.Fatal(out.String())
 	}
+	chunk.Scale, chunk.Reduction = 2, "MAX"
+	out.Reset()
+	if err := printChunk(&out, chunk, math.MaxInt64, 0, statementOptions{blocks: true, json: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"x":["9223372036854775807",2]`) {
+		t.Fatal(out.String())
+	}
 }

@@ -11,7 +11,8 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
 )
 
-// The server must advertise protocol_foundation and read_metadata.
+// Check the server's current capability names and named fields. Extra
+// capabilities and map entries can appear without changing protocol 3.
 func TestFoundationServerContract(t *testing.T) {
 	for _, tls := range []bool{false, true} {
 		t.Run(fmt.Sprintf("TLS=%t", tls), func(t *testing.T) {
@@ -28,15 +29,18 @@ func TestFoundationServerContract(t *testing.T) {
 			}
 			defer client.Close()
 			info, err := client.Hello(chunkclient.Login{User: adminUser, Password: adminPassword})
-			if err != nil || !info.Supports("protocol_foundation") || !info.Supports("read_metadata") || info.ConnectionID == 0 || string(info.Options["client_name"].Bulk) != "foundation-cli" || info.NotApplied["future_option"] != "unknown_option" || len(info.Limits) != 7 {
+			if err != nil || info.ConnectionID == 0 || string(info.Options["client_name"].Bulk) != "foundation-cli" ||
+				info.NotApplied["future_option"] != "unknown_option" || info.MaxParameters != 65535 || info.MaxScanLimit != 1024 ||
+				info.Limits["max_message_bytes"] != 16384 || info.Replication == nil || info.Replication.ReadOnly {
 				t.Fatalf("HELLO: %+v %v", info, err)
 			}
-			if info.Supports("statement_timeout") {
-				if timeout, err := info.Options["statement_timeout_ms"].Uint64(); err != nil || timeout != 1000 {
-					t.Fatal(info.Options, err)
+			for _, feature := range strings.Fields("protocol_foundation read_metadata statement_timeout write_tags secondary_indexes watch_channel replication_watch slot_partitions slot_members messages block_batches failover") {
+				if !info.Supports(feature) {
+					t.Errorf("HELLO omitted %s in %v", feature, info.Features)
 				}
-			} else if info.NotApplied["statement_timeout_ms"] != "implementation_pending" {
-				t.Fatal(info.NotApplied)
+			}
+			if timeout, err := info.Options["statement_timeout_ms"].Uint64(); err != nil || timeout != 1000 {
+				t.Fatal(info.Options, err)
 			}
 			status, err := client.Do("SHOW STATUS")
 			if err != nil {
@@ -67,7 +71,8 @@ func TestFoundationServerContract(t *testing.T) {
 			s.ok(t, "MIGRATE 'foundation_step' CREATE TABLE migration_example (id u8) CHUNK 2 x 2")
 			code, out, failure = s.cli(t, "", "--json", "MIGRATE 'foundation_step' CREATE TABLE migration_example (id u16) CHUNK 2 x 2")
 			assertFoundationFatalError(t, code, out, failure, "MIGRATION_MISMATCH", "migration_mismatch")
-			s.ok(t, "CREATE SLOT 'consumer' ON world AREA 0 0 TO 0 0 COLUMNS id NO BEFORE CHUNKS")
+			s.ok(t, "ENABLE FEATURE 'write_tags'")
+			s.ok(t, "CREATE SLOT 'consumer' ON world AREA 0 0 TO 0 0 COLUMNS id NO BEFORE CHUNKS CHANNEL 'foundation.event'")
 			slots, err := client.Do("SHOW SLOTS ON world")
 			if err != nil {
 				t.Fatal(err)
@@ -78,7 +83,9 @@ func TestFoundationServerContract(t *testing.T) {
 			filters, _ := slots.Items[0].Lookup("filters")
 			chunks, _ := filters.Lookup("chunks")
 			before, _ := filters.Lookup("no_before")
-			if !chunks.Bool || !before.Bool {
+			channels, _ := filters.Lookup("channels")
+			partitions, _ := slots.Items[0].Lookup("partitions")
+			if !chunks.Bool || !before.Bool || len(channels.Items) != 1 || string(channels.Items[0].Bulk) != "foundation.event" || len(partitions.Items) != 1 {
 				t.Fatal(filters)
 			}
 			watchURI, proxy := watchProxy(t, s)
@@ -86,16 +93,42 @@ func TestFoundationServerContract(t *testing.T) {
 			trace := fixtureStart(t, p, true)
 			code, out, failure = s.cli(t, "", "--json", "watch", "world", "--slot", "consumer")
 			assertFoundationFatalError(t, code, out, failure, "SLOT_BUSY", "slot_attached")
-			written := strings.TrimSpace(s.ok(t, "SET BLOCK 0 0 IN world id = 7"))
-			revision := fixtureVersion(t, written)
+			writeReply, err := client.Do("SET BLOCK 0 0 IN world id = 7 PUBLISH 'foundation.event' x'00ff' TAG $1", []byte{0, 255})
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision, err := writeReply.Uint64()
+			if err != nil {
+				t.Fatal(err)
+			}
+			written := fmt.Sprint(revision)
 			line, _ := trace.waitMutation(t, p, "chunks", revision, 1)
-			if !strings.Contains(line, `"version":`+written) || !strings.Contains(line, `"chunks":[{"cx":0,"cy":0,`) || !strings.Contains(line, `"tag":null,"txn":null`) {
+			if !strings.Contains(line, `"version":`+written) || !strings.Contains(line, `"chunks":[{"cx":0,"cy":0,`) ||
+				!strings.Contains(line, `"tag":"00ff","txn":null,"messages":[{"channel":"foundation.event","message":"00ff"}]`) {
 				t.Fatal(line)
 			}
 			trace.awaitACK(t, proxy, p.lines, revision, 1)
 			trace.stop(t, p, revision, 1)
 			if got := fmt.Sprint(slotAcked(t, s)); got != written {
 				t.Fatal("ACK frontier", got, written)
+			}
+
+			s.ok(t, "CREATE SLOT 'workers' ON world PARTITIONS 2")
+			assignment, err := client.Do("WATCH world SLOT 'workers' MEMBER 'worker_a' ACK TIMEOUT 30000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			epoch, startRevision, err := chunkclient.WatchPositionMap(assignment)
+			generation, _ := assignment.Lookup("generation")
+			assigned, _ := assignment.Lookup("partitions")
+			if err != nil || epoch != schema.Epoch || startRevision != revision || generation.Kind != chunkclient.KindBulk ||
+				len(generation.Bulk) == 0 || assigned.Kind != chunkclient.KindArray || len(assigned.Items) != 2 {
+				t.Fatalf("WATCH MEMBER: %+v %v", assignment, err)
+			}
+			for i, value := range assigned.Items {
+				if number, err := value.Uint64(); err != nil || number != uint64(i) {
+					t.Fatalf("WATCH MEMBER partitions: %+v", assigned)
+				}
 			}
 		})
 	}
@@ -105,11 +138,12 @@ func assertFoundationFatalError(t *testing.T, code int, out, failure, expected, 
 	t.Helper()
 	var response struct {
 		Error struct {
-			Code, Class string
-			Keys        map[string]string
+			Code, Class, Reason string
+			Keys                map[string]any
 		}
 	}
-	if err := json.Unmarshal([]byte(failure), &response); err != nil || code != 1 || out != "" || response.Error.Code != expected || response.Error.Class != "fatal" || response.Error.Keys["reason"] != reason {
+	if err := json.Unmarshal([]byte(failure), &response); err != nil || code != 1 || out != "" || response.Error.Code != expected ||
+		response.Error.Class != "fatal" || response.Error.Reason != reason || response.Error.Keys["reason"] != reason {
 		t.Fatalf("%s must preserve fatal code and metadata: exit %d stdout %q stderr %q", expected, code, out, failure)
 	}
 	t.Logf("Native fatal error: %s", strings.TrimSpace(failure))

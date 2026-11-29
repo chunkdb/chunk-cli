@@ -23,7 +23,7 @@ func ChunkDecodeArrayBytes(schema *Schema, columns []string, data []byte, values
 		return 0, err
 	}
 	if form.header.schema != schema.Version {
-		return 0, &ServerError{Code: "SCHEMA_MISMATCH", Keys: map[string]string{"actual": fmt.Sprint(form.header.schema), "current": fmt.Sprint(schema.Version), "table": schema.Table}, Message: "re-read schema before decoding values"}
+		return 0, NewSchemaMismatch(schema.Table, schema.Version, form.header.schema)
 	}
 	count := uint64(schema.BlockCount())
 	depth := 1

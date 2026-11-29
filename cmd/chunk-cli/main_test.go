@@ -241,6 +241,8 @@ func TestPrintReply(t *testing.T) {
 func TestLoginErrorNextStep(t *testing.T) {
 	failed := &chunkclient.ServerError{Code: "AUTH_FAILED", Message: "invalid user or password", Keys: map[string]string{"reason": "auth_failed"}}
 	bound := &chunkclient.ServerError{Code: "AUTH_FAILED", Message: "the login is bound to another TLS connection", Keys: map[string]string{"reason": "channel_binding"}}
+	lastBound := &chunkclient.ServerError{Code: "AUTH_FAILED", Message: "the login is bound to another TLS connection", Keys: map[string]string{"reason": "auth_failure_limit", "login_reason": "channel_binding"}}
+	lastFailed := &chunkclient.ServerError{Code: "AUTH_FAILED", Message: "invalid user or password", Keys: map[string]string{"reason": "auth_failure_limit", "login_reason": "auth_failed"}}
 	required := &chunkclient.ServerError{Code: "AUTH_REQUIRED", Message: "log in", Keys: map[string]string{"reason": "auth_required"}}
 	for _, tc := range []struct {
 		login chunkclient.Login
@@ -249,10 +251,24 @@ func TestLoginErrorNextStep(t *testing.T) {
 	}{
 		{chunkclient.Login{User: "admin"}, failed, "connecting failed: " + failed.Error() + " (check the password from --password-file, the URI or CHUNKDB_PASSWORD)"},
 		{chunkclient.Login{User: "admin"}, bound, "connecting failed: " + bound.Error()},
+		{chunkclient.Login{User: "admin"}, lastBound, "connecting failed: " + lastBound.Error()},
+		{chunkclient.Login{User: "admin"}, lastFailed, "connecting failed: " + lastFailed.Error() + " (check the password from --password-file, the URI or CHUNKDB_PASSWORD)"},
 		{chunkclient.Login{}, required, "connecting failed: " + required.Error() + " (log in with --user or chunk://user:password@host/)"},
 	} {
 		if got := loginError(tc.login, tc.err); got.Error() != tc.want || !errors.Is(got, tc.err) {
 			t.Fatalf("loginError(%v) = %q, want %q", tc.err, got, tc.want)
 		}
+	}
+}
+
+func TestShellSelfKillReply(t *testing.T) {
+	const statement = "KILL CONNECTION 1"
+	reply := watchWireMap("killed", "#t\r\n", "reason", watchWireBulk("self_kill"))
+	uri, done := retryFixture(t, [][]retryExchange{{{statement, reply}}})
+	var out, stderr bytes.Buffer
+	code := run([]string{"--uri", uri, "shell"}, strings.NewReader(statement+"\nPING\n"), &out, &stderr)
+	waitSlotServer(t, done)
+	if code != 0 || stderr.Len() != 0 || out.String() != "chunk> killed = true\nreason = self_kill\n" {
+		t.Fatal(code, out.String(), stderr.String())
 	}
 }

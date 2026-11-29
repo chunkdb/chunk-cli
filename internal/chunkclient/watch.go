@@ -66,6 +66,9 @@ func (c *Client) ReplaceWatchAreas(statement string) error {
 func (c *Client) ReadWatch() (Value, error) {
 	for {
 		value, err := readReply(c.reader)
+		if server, ok := err.(*ServerError); ok && server.ClosesConnection() {
+			c.RejectReply(server)
+		}
 		if err != nil || !UnknownPush(value) {
 			return value, err
 		}
@@ -82,7 +85,7 @@ func UnknownPush(value Value) bool {
 		return false
 	}
 	switch string(value.Items[0].Bulk) {
-	case "schema", "change", "chunks", "progress", "resync", "catalog", "replication", "collect", "compact":
+	case "schema", "change", "chunks", "progress", "resync", "catalog", "replication", "collect", "compact", "rebalance":
 		return false
 	default:
 		return true

@@ -31,10 +31,14 @@ A user may change their own password.
 ```sh docs-check-shell
 bot_uri=${CHUNKDB_URI/admin@/bot@}
 chunk-cli --uri "$bot_uri" --password-file bot.password "GET BLOCK 1 1 FROM world"
+status=0
+chunk-cli --uri "$bot_uri" --password-file bot.password --json "SET BLOCK 1 1 IN world kind = 3" 2>&1 || status=$?
+test "$status" -eq 1
 ```
 
 ```output
 kind = 2
+{"error":{"code":"PERMISSION_DENIED","class":"fatal","reason":"permission_denied","keys":{"reason":"permission_denied","right":"WRITE","table":"world"},"message":"WRITE on world; ask an administrator to grant this right"}}
 ```
 
 `READ` permits reading and watching.
@@ -63,7 +67,7 @@ Another user, such as an administrator, cannot run ADD PASSWORD for bot: run `AL
 ## If it fails
 
 - **NO_TABLE:** the table is absent or your user lacks a matching right.
-- **PERMISSION_DENIED:** your user sees the table but cannot perform the operation.
+- **PERMISSION_DENIED:** `right` names the required grant and `table` gives its scope.
 - **AUTH_FAILED:** check the user's password file.
 
 See [Users](https://github.com/chunkdb/chunkdb/blob/main/docs/USERS.md) for server rules and [Connection](CONNECTION.md) for login options.
