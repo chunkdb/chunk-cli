@@ -31,7 +31,7 @@ func TestChunkModelRawReplacementAfterQuotaReduction(t *testing.T) {
 			return err
 		}
 		describe := strings.ReplaceAll(modelDescribeWire(), watchWireBulk("text(8)"), watchWireBulk("text(1024)"))
-		describe = strings.Replace(describe, watchWireMap("var_max_chunk_bytes", ":32\r\n"), watchWireMap("var_max_chunk_bytes", ":13\r\n"), 1)
+		describe = strings.Replace(describe, describeOptionsWire(32), describeOptionsWire(13), 1)
 		if _, err := io.WriteString(conn, describe); err != nil {
 			return err
 		}
@@ -68,11 +68,28 @@ func TestChunkModelRawReplacementAfterQuotaReduction(t *testing.T) {
 	}
 }
 
+func describeOptionsWire(varMaxChunkBytes uint64, extra ...string) string {
+	return watchWireMap(append([]string{
+		"durability_mode", watchWireBulk("relaxed"),
+		"checkpoint_updates", ":256\r\n",
+		"checkpoint_wal_bytes", ":1048576\r\n",
+		"wal_group_commit_updates", ":8\r\n",
+		"checkpoint_compression", watchWireBulk("none"),
+		"var_max_chunk_bytes", fmt.Sprintf(":%d\r\n", varMaxChunkBytes),
+		"feed_buffer_bytes", ":67108864\r\n",
+		"slot_max_bytes", ":1073741824\r\n",
+	}, extra...)...)
+}
+
 func modelDescribeWire() string {
 	column := func(name, typ string, id int, nullable bool) string {
 		return watchWireMap("id", fmt.Sprintf(":%d\r\n", id), "name", watchWireBulk(name), "type", watchWireBulk(typ), "null", fmt.Sprintf("#%c\r\n", map[bool]byte{true: 't', false: 'f'}[nullable]), "required", "#f\r\n", "default", "_\r\n")
 	}
-	return watchWireMap("table", watchWireBulk("world"), "epoch", watchWireBulk(watchEpoch), "revision", ":9\r\n", "dims", ":3\r\n", "version", ":7\r\n", "chunk", "*3\r\n:2\r\n:1\r\n:1\r\n", "large", "*3\r\n:4\r\n:4\r\n:4\r\n", "options", watchWireMap("var_max_chunk_bytes", ":32\r\n"), "columns", "*2\r\n"+column("n", "u8", 1, false)+column("text", "text(8)", 2, true), "chunk_columns", "*2\r\n"+column("flag", "bool", 1, false)+column("label", "text(8)", 2, true))
+	return watchWireMap("table", watchWireBulk("world"), "version", ":7\r\n",
+		"columns", "*2\r\n"+column("n", "u8", 1, false)+column("text", "text(8)", 2, true),
+		"chunk", "*3\r\n:2\r\n:1\r\n:1\r\n", "large", "*3\r\n:4\r\n:4\r\n:4\r\n", "options", describeOptionsWire(32),
+		"epoch", watchWireBulk(watchEpoch), "revision", ":9\r\n", "dims", ":3\r\n",
+		"chunk_columns", "*2\r\n"+column("flag", "bool", 1, false)+column("label", "text(8)", 2, true))
 }
 
 func TestChunkModelReadWire(t *testing.T) {
@@ -185,9 +202,7 @@ func TestChunkModelRawSchemaMismatchNeverSendsMutation(t *testing.T) {
 	}
 	var failure bytes.Buffer
 	if code := printError(&failure, err, true); code != 2 ||
-		!strings.Contains(failure.String(), `"code":"SCHEMA_MISMATCH"`) ||
-		!strings.Contains(failure.String(), `"actual":7`) || !strings.Contains(failure.String(), `"current":8`) ||
-		!strings.Contains(failure.String(), `"table":"world"`) {
+		!strings.Contains(failure.String(), `"code":"SCHEMA_MISMATCH","class":"reread","reason":"schema_mismatch","keys":{"actual":7,"current":8,"reason":"schema_mismatch","table":"world"}`) {
 		t.Fatal("lost structured local schema mismatch", code, failure.String())
 	}
 	if _, err := client.Do("PING"); err != nil {

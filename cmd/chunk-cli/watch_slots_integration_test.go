@@ -180,16 +180,23 @@ func TestCLIWatchSlotLost(t *testing.T) {
 // A terminal error arriving after printed output and its ACK must survive the
 // actual subprocess exit path. The wire ACK is the ordering signal.
 func TestCLIWatchSlotTerminalError(t *testing.T) {
-	for _, code := range []string{"SLOT_LOST", "NO_TABLE"} {
-		t.Run(code, func(t *testing.T) {
+	for _, diagnostic := range []string{
+		"SLOT_LOST reason=slot_watch_failed slot_reason=retention_limit terminal slot error",
+		"NO_TABLE reason=slot_watch_failed terminal slot error",
+	} {
+		t.Run(strings.Fields(diagnostic)[0], func(t *testing.T) {
 			uri, done := fakeSlotServer(t, func(conn net.Conn, reader *bufio.Reader) error {
-				if _, err := io.WriteString(conn, "+OK "+watchEpoch+" 0\r\n"+slotWireSchema(1)+slotWireChange(1)); err != nil {
+				start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":0\r\n")
+				schema := ">2\r\n" + watchWireBulk("schema") + watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":1\r\n",
+					"schema_version", ":1\r\n", "dims", ":2\r\n", "columns", "*1\r\n"+slotWireColumn(), "chunk_columns", "*0\r\n")
+				change := strings.Replace(slotWireChange(1), ">7\r\n", ">10\r\n", 1) + "_\r\n_\r\n*0\r\n"
+				if _, err := io.WriteString(conn, start+schema+change); err != nil {
 					return err
 				}
 				if err := expectSlotLine(reader, "ACK 1"); err != nil {
 					return err
 				}
-				_, err := io.WriteString(conn, "-ERR "+code+" terminal slot error\r\n")
+				_, err := io.WriteString(conn, "-ERR "+diagnostic+"\r\n")
 				return err
 			})
 			p := startWatchProcess(t, uri, "--slot", "consumer")
@@ -207,7 +214,7 @@ func TestCLIWatchSlotTerminalError(t *testing.T) {
 			case err := <-p.done:
 				p.finished = true
 				exit, ok := err.(*exec.ExitError)
-				if !ok || exit.ExitCode() != 1 || p.stderr.String() != "error: "+code+" terminal slot error\n" {
+				if !ok || exit.ExitCode() != 1 || p.stderr.String() != "error: "+diagnostic+"\n" {
 					t.Fatalf("terminal slot exit: %v; stderr %q", err, p.stderr.String())
 				}
 			case <-time.After(8 * time.Second):

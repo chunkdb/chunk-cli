@@ -247,7 +247,7 @@ func TestMultiAddressFailureKeepsTheWriteOutcome(t *testing.T) {
 				var out, failure bytes.Buffer
 				exit := run([]string{"--uri", multiURI(first, second), "--table", "world", "--json", command},
 					strings.NewReader(input), &out, &failure)
-				if exit != expectedExit || !strings.Contains(failure.String(), tc.diagnostic) ||
+				if exit != expectedExit || strings.Count(failure.String(), tc.diagnostic) != 1 ||
 					shell && !strings.Contains(out.String(), "chunk> 9\n") || !shell && out.Len() != 0 {
 					t.Fatalf("shell=%t exit=%d stdout=%q stderr=%q", shell, exit, out.String(), failure.String())
 				}

@@ -151,10 +151,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if shell {
-		if err := runShell(client, term, stdout, opts.Statement, target, login); err != nil {
-			return fail(err)
-		}
-		return 0
+		return runShell(client, term, stdout, opts.Statement, target, login)
 	}
 	defer func() {
 		_ = client.Close()
@@ -214,18 +211,18 @@ func loginError(login chunkclient.Login, err error) error {
 	switch {
 	case login.User == "" && errors.Is(err, chunkclient.ErrAuthRequired):
 		return fmt.Errorf("connecting failed: %w (log in with --user or chunk://user:password@host/)", err)
-	case errors.Is(err, chunkclient.ErrAuthFailed) && errors.As(err, &serverErr) && serverErr.Keys["reason"] != "channel_binding":
+	case errors.Is(err, chunkclient.ErrAuthFailed) && errors.As(err, &serverErr) && serverErr.LoginReason() != "channel_binding":
 		return fmt.Errorf("connecting failed: %w (check the password from --password-file, the URI or %s)", err, passwordEnv)
 	}
 	return fmt.Errorf("connecting failed: %w", err)
 }
 
-// runShell reads one statement per line. A server error is printed and the
-// shell goes on. A multi-address shell can reopen a lost connection.
+// runShell reads one statement per line and returns the exit status.
+// A multi-address shell can reopen a lost connection.
 // BEGIN, COMMIT and ROLLBACK run on the shell's connection, and the prompt
 // shows an open transaction; leaving the shell closes the connection, which
 // rolls an open transaction back.
-func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaults statementOptions, target connectionTarget, login chunkclient.Login) error {
+func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaults statementOptions, target connectionTarget, login chunkclient.Login) int {
 	defer func() {
 		if client != nil {
 			_ = client.Close()
@@ -244,20 +241,20 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 			prompt = "chunk*> "
 		}
 		if _, err := fmt.Fprint(stdout, prompt); err != nil {
-			return fmt.Errorf("write prompt: %w", err)
+			return printError(stderr, fmt.Errorf("write prompt: %w", err), defaults.json)
 		}
 		if !scanner.Scan() {
 			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("read shell input: %w", err)
+				return printError(stderr, fmt.Errorf("read shell input: %w", err), defaults.json)
 			}
-			return nil
+			return 0
 		}
 		line := strings.TrimSpace(scanner.Text())
 		switch strings.ToLower(line) {
 		case "":
 			continue
 		case "exit", "quit":
-			return nil
+			return 0
 		case "help":
 			fmt.Fprint(stdout, shellHelp)
 			continue
@@ -270,7 +267,7 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 			}
 			interrupted = false
 			if err := printReply(stdout, chunkclient.Value{Kind: chunkclient.KindSimple, Text: "OK"}, opts); err != nil {
-				return err
+				return printError(stderr, err, opts.json)
 			}
 			continue
 		}
@@ -281,20 +278,27 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 		if err == nil {
 			err = execute(client, txn, statement, opts, stdout, term)
 		}
-		if err != nil {
-			printError(stderr, err, opts.json)
+		broken := client.Broken()
+		if err == nil && broken != nil {
+			if errors.Is(broken, chunkclient.ErrSelfKilled) {
+				return 0
+			}
+			err = broken
 		}
+		if err == nil {
+			continue
+		}
+		exit := printError(stderr, err, opts.json)
 		if target.multi() && needsRediscovery(client, err) {
 			_ = client.Close()
 			interrupted = wasOpen || txnControlOf(statement) == txnBegin
 			*txn = shellTxn{}
 			client, _, err = target.openCommand(login)
 			if err != nil {
-				return err
+				return printError(stderr, err, opts.json)
 			}
-		}
-		if broken := client.Broken(); broken != nil {
-			return broken
+		} else if broken != nil {
+			return exit
 		}
 	}
 }

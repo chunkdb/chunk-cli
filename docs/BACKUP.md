@@ -45,7 +45,7 @@ CKST
 ```
 
 The CLI writes a private temporary file beside the destination. It checks the file checksums, archive trailer and stream terminator, syncs the file and then renames it into place. If the stream fails validation or is interrupted, the existing destination is preserved.
-The command prints the file path and byte count. With `--json` it prints `{file,bytes,tables,files}`. In the shell use `--out <file> BACKUP STREAM`.
+The command prints the file path and byte count. With `--json` it prints `{file,bytes,tables,files}`. In the shell use `--out <file> BACKUP STREAM`. The CLI requires an output file before sending the statement. If the server refuses the stream with `reason=backup_stream_pipeline`, the connection closes.
 Use the file as input to the offline `chunkdb_restore` tool.
 
 ## Check for damaged chunks

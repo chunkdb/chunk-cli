@@ -37,6 +37,7 @@ type statementKind int
 const (
 	statementOther statementKind = iota
 	statementGetBlock
+	statementGetBlockPoints
 	statementGetChunk
 	statementGetArea
 	statementDescribe
@@ -52,6 +53,7 @@ type statementInfo struct {
 	// columns are the names after COLUMNS.
 	columns                 []string
 	withVersion, withSchema bool
+	pointCount              int
 	// Coordinates retain explicit request arity, including a third zero axis.
 	cx, cy, cz int64
 	dims       int
@@ -169,6 +171,10 @@ func classifyGet(tokens []string) statementInfo {
 	case "AREA", "BLOCKS":
 		info.kind = statementGetArea
 		info.blockSelection = keyword(1) == "BLOCKS"
+		if info.blockSelection && keyword(2) == "(" {
+			info.kind = statementGetBlockPoints
+			info.blockSelection = false
+		}
 	default:
 		return statementInfo{}
 	}
@@ -197,6 +203,12 @@ func classifyGet(tokens []string) statementInfo {
 		}
 	}
 	info.table = tokens[from+1]
+	if info.kind == statementGetBlockPoints {
+		info.pointCount = countBlockPoints(tokens[2:from])
+		if info.pointCount == 0 {
+			return statementInfo{}
+		}
+	}
 	var areaSelector *areaPageRequest
 	if info.kind == statementGetArea {
 		areaSelector = parseAreaSelector(tokens[2:from])
@@ -228,7 +240,7 @@ func classifyGet(tokens []string) statementInfo {
 				return statementInfo{}
 			}
 		case "WITH":
-			if keyword(i+1) == "VERSION" && info.kind == statementGetBlock && !info.withVersion {
+			if keyword(i+1) == "VERSION" && (info.kind == statementGetBlock || info.kind == statementGetBlockPoints) && !info.withVersion {
 				info.withVersion = true
 			} else if keyword(i+1) == "SCHEMA" && info.kind != statementGetChunk && !info.withSchema {
 				info.withSchema = true
@@ -523,6 +535,9 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 	reply := replies[1].Value
 	if info.kind == statementGetArea {
 		return printAreaResponse(stdout, schema, info, replies[1], opts)
+	}
+	if info.kind == statementGetBlockPoints {
+		return printBlockPoints(stdout, schema, info, reply, opts)
 	}
 	if info.withVersion || info.withSchema {
 		return printReadMetadata(stdout, schema, info, reply, opts)

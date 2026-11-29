@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"strings"
@@ -29,21 +30,32 @@ func foundationMap(pairs ...Value) Value {
 func foundationBulk(text string) Value { return Value{Kind: KindBulk, Bulk: []byte(text)} }
 
 func TestFoundationHelloReplyExtensions(t *testing.T) {
-	value := foundationValue(t, helloReply)
-	limits := Value{Kind: KindMap}
-	for _, key := range []string{"max_area_chunks", "max_area_response_bytes", "txn_max_written_chunks", "txn_max_read_chunks", "max_watches", "max_returning_rows", "max_expression_nodes"} {
-		limits.Map = append(limits.Map, MapEntry{foundationBulk(key), Value{Kind: KindBigNumber, Text: "18446744073709551615"}})
+	features := strings.Fields("protocol_foundation ordered_versions read_metadata feed_progress slot_filters slot_takeover lineage connection_controls statement_timeout channel_binding area_paging area_scale read_only_transactions returning watch_catalog slot_areas scan_area watch_area_replace block_selection replication_apply messages slot_partitions replication_watch watch_channel slot_members block_batches secondary_indexes failover write_tags future_feature")
+	var wire strings.Builder
+	fmt.Fprintf(&wire, "%%16\r\n%s_\r\n$13\r\nconnection_id\r\n(18446744073709551615\r\n$8\r\nfeatures\r\n*%d\r\n", helloFields, len(features))
+	for _, feature := range features {
+		fmt.Fprintf(&wire, "$%d\r\n%s\r\n", len(feature), feature)
 	}
-	limits.Map = append(limits.Map, MapEntry{foundationBulk("future"), Value{Kind: KindArray}})
-	value.Map = append(value.Map,
-		MapEntry{foundationBulk("features"), Value{Kind: KindArray, Items: []Value{foundationBulk("protocol_foundation"), foundationBulk("future")}}},
-		MapEntry{foundationBulk("connection_id"), Value{Kind: KindBigNumber, Text: "18446744073709551615"}},
-		MapEntry{foundationBulk("idle_timeout_ms"), Value{Kind: KindInteger, Text: "0"}},
-		MapEntry{foundationBulk("options"), foundationMap(foundationBulk("client_name"), foundationBulk("cli"), foundationBulk("future"), Value{Kind: KindMap})},
-		MapEntry{foundationBulk("not_applied"), foundationMap(foundationBulk("statement_timeout_ms"), foundationMap(foundationBulk("reason"), foundationBulk("implementation_pending"), foundationBulk("future"), Value{Kind: KindArray}))},
-		MapEntry{foundationBulk("limits"), limits}, MapEntry{foundationBulk("future"), Value{Kind: KindArray}})
+	wire.WriteString("$7\r\noptions\r\n%4\r\n$20\r\nstatement_timeout_ms\r\n:1000\r\n$11\r\nclient_name\r\n$3\r\ncli\r\n$11\r\ndefault_tag\r\n$2\r\n\x00\xff\r\n$6\r\nfuture\r\n%0\r\n")
+	wire.WriteString("$11\r\nnot_applied\r\n%1\r\n$13\r\nfuture_option\r\n%2\r\n$6\r\nreason\r\n$14\r\nunknown_option\r\n$6\r\nfuture\r\n*0\r\n")
+	wire.WriteString("$15\r\nidle_timeout_ms\r\n:0\r\n$6\r\nlimits\r\n%9\r\n")
+	for _, limit := range []struct {
+		name  string
+		value uint64
+	}{
+		{"max_area_chunks", 256}, {"max_area_response_bytes", 67108864}, {"txn_max_written_chunks", 256},
+		{"txn_max_read_chunks", 1024}, {"max_watches", 32}, {"max_returning_rows", 1},
+		{"max_expression_nodes", 256}, {"max_message_bytes", 16384},
+	} {
+		fmt.Fprintf(&wire, "$%d\r\n%s\r\n:%d\r\n", len(limit.name), limit.name, limit.value)
+	}
+	wire.WriteString("$6\r\nfuture\r\n*0\r\n$11\r\nreplication\r\n%3\r\n$4\r\nrole\r\n$7\r\nprimary\r\n$9\r\nread_only\r\n#f\r\n$6\r\nfuture\r\n*0\r\n$6\r\nfuture\r\n%0\r\n")
+	value := foundationValue(t, wire.String())
 	info, err := parseServerInfo(value)
-	if err != nil || info.ConnectionID != math.MaxUint64 || !info.Supports("future") || info.Options["future"].Kind != KindMap || info.NotApplied["statement_timeout_ms"] != "implementation_pending" || len(info.Limits) != 7 {
+	if err != nil || info.ConnectionID != math.MaxUint64 || !info.Supports("slot_members") || !info.Supports("write_tags") ||
+		!info.Supports("future_feature") || info.Options["future"].Kind != KindMap || string(info.Options["default_tag"].Bulk) != "\x00\xff" ||
+		info.NotApplied["future_option"] != "unknown_option" || info.Limits["max_message_bytes"] != 16384 ||
+		info.Replication == nil || info.Replication.Role != "primary" || info.Replication.ReadOnly {
 		t.Fatal(info, err)
 	}
 	for _, key := range []string{"connection_id", "idle_timeout_ms", "options", "not_applied", "limits"} {
@@ -71,11 +83,7 @@ func TestFoundationHelloReplyExtensions(t *testing.T) {
 			t.Fatal("accepted invalid connection_id", bad)
 		}
 	}
-	wire := "%14\r\n" + helloFields + "_\r\n" + "$8\r\nfeatures\r\n*1\r\n$19\r\nprotocol_foundation\r\n$13\r\nconnection_id\r\n:1\r\n$15\r\nidle_timeout_ms\r\n:0\r\n$7\r\noptions\r\n%0\r\n$11\r\nnot_applied\r\n%0\r\n$6\r\nlimits\r\n%7\r\n"
-	for _, pair := range limits.Map[:7] {
-		wire += fmt.Sprintf("$%d\r\n%s\r\n(18446744073709551615\r\n", len(pair.Key.Bulk), pair.Key.Bulk)
-	}
-	c := newScriptedClient(t, wire)
+	c := newScriptedClient(t, wire.String())
 	c.sessionOptions = map[string]Value{"client_name": foundationBulk("cli"), "future": foundationBulk("x")}
 	if _, err := c.Hello(Login{}); err != nil {
 		t.Fatal(err)
@@ -192,6 +200,19 @@ func TestFoundationErrorCodesAndMetadata(t *testing.T) {
 		if e.ExitCode() != exit {
 			t.Fatal(code, e.RetryClass(), e.ExitCode())
 		}
+	}
+}
+
+func TestSchemaMismatchMatchesServerKeys(t *testing.T) {
+	const wire = "-ERR SCHEMA_MISMATCH current=2 actual=1 table=world reason=schema_mismatch the chunk was encoded for schema version 1; use DESCRIBE world and encode the chunk again with the current columns\r\n"
+	_, err := readReply(bufio.NewReader(strings.NewReader(wire)))
+	var server *ServerError
+	if !errors.As(err, &server) {
+		t.Fatal(err)
+	}
+	local := NewSchemaMismatch("world", 2, 1)
+	if local.Code != server.Code || !maps.Equal(local.Keys, server.Keys) || local.RetryClass() != "reread" || local.ExitCode() != 2 {
+		t.Fatal(local, server)
 	}
 }
 

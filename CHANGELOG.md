@@ -51,6 +51,11 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Typed chunk forms carry schema versions; users authenticate with passwords through SCRAM-SHA-256.
 
 ### Fixed
+- Honor structured connection-closing reasons, preserve the underlying `login_reason` on the final failed login, and end the shell successfully after a self-kill. Part of chunkdb/chunkdb#151.
+- Print `--blocks` coordinates for scaled area samples at the origin of each group in block coordinates. Part of chunkdb/chunkdb#353.
+- Report locally detected schema mismatches with `current`, `actual`, `table` and `reason=schema_mismatch`, including when decoding a chunk read. Part of chunkdb/chunkdb#353.
+- Close the backup connection on `INVALID_ARGUMENT reason=backup_stream_pipeline` and report terminal shell errors once using the statement's output mode. Part of chunkdb/chunkdb#353.
+- Decode point-list `GET BLOCKS` rows by column type and preserve request order, nulls, duplicates, and version wrappers. Printable byte values now print as hex. Part of chunkdb/chunkdb#353.
 - Update the checked SHOW SLOTS transcript for the server's `filters.channels` field. Part of chunkdb/chunkdb#151.
 - A connection lost or timed out after a statement was sent exits 5, the `unknown_outcome` status, and `--json` reports class `unknown_outcome`, since the statement may have applied; inside a transaction only `COMMIT` does, because the server rolls back the statements before it. A lost login still exits 1. Part of #45.
 - Transaction-file retries wait the error's `retry_after_ms`, at most 10 seconds, when it has one, and `reread` errors (`VERSION_MISMATCH`, `CONDITION_FAILED`, `SCHEMA_MISMATCH`) are not retried, since the same statements fail the same way. Part of #45.

@@ -652,13 +652,27 @@ func TestCLIUsers(t *testing.T) {
 	if code, out, errOut := bot("bot: first@", "GET BLOCK 0 0 FROM world COLUMNS id"); code != 0 || out != "id = 3\n" {
 		t.Fatalf("bot reads: %d %q %q", code, out, errOut)
 	}
-	for statement, want := range map[string]string{
-		"SET BLOCK 0 0 IN world id = 4": "error: PERMISSION_DENIED reason=permission_denied WRITE on world; ask an administrator to grant this right\n",
-		"GRANT WRITE ON world TO bot":   "error: PERMISSION_DENIED reason=permission_denied MANAGES USERS; ask an administrator to grant this right\n",
-		"SHOW METRICS":                  "error: PERMISSION_DENIED reason=permission_denied MONITOR or ADMIN on *; ask an administrator to grant this right\n",
+	for _, tc := range []struct{ statement, right, table, guidance string }{
+		{"SET BLOCK 0 0 IN world id = 4", "WRITE", "world", "WRITE on world"},
+		{"GRANT WRITE ON world TO bot", "MANAGES USERS", "", "MANAGES USERS"},
+		{"SHOW METRICS", "MONITOR or ADMIN", "*", "MONITOR or ADMIN on *"},
 	} {
-		if code, out, errOut := bot("bot: first@", statement); code != 1 || out != "" || !strings.HasPrefix(errOut, want) {
-			t.Fatalf("bot %s: %d %q %q", statement, code, out, errOut)
+		code, out, stderr := bot("bot: first@", "--json", tc.statement)
+		var diagnostic struct {
+			Error struct {
+				Code, Class, Reason, Message string
+				Keys                         map[string]any
+			}
+		}
+		if err := json.Unmarshal([]byte(stderr), &diagnostic); err != nil || code != 1 || out != "" {
+			t.Fatalf("bot %s: %d %q %q (%v)", tc.statement, code, out, stderr, err)
+		}
+		details := diagnostic.Error
+		table, haveTable := details.Keys["table"]
+		if details.Code != "PERMISSION_DENIED" || details.Class != "fatal" || details.Reason != "permission_denied" ||
+			details.Keys["reason"] != details.Reason || details.Keys["right"] != tc.right || !haveTable || table != tc.table ||
+			details.Message != tc.guidance+"; ask an administrator to grant this right" {
+			t.Fatalf("bot %s: %s", tc.statement, stderr)
 		}
 	}
 

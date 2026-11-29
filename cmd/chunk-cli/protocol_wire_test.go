@@ -93,6 +93,71 @@ func TestFoundationReadMetadataWire(t *testing.T) {
 	}
 }
 
+func TestReadSchemaMismatchWire(t *testing.T) {
+	describe := strings.Replace(modelDescribeWire(), watchWireBulk("version")+":7\r\n", watchWireBulk("version")+":8\r\n", 1)
+	form := watchWireBulk(string(outputModelForm(t)))
+	for _, tc := range []struct{ statement, reply string }{
+		{"GET BLOCK -1 2 0 FROM world WITH SCHEMA", "*2\r\n:7\r\n*2\r\n:7\r\n" + watchWireBulk("")},
+		{"GET AREA -1 2 0 TO -1 2 0 FROM world", "*1\r\n*4\r\n:-1\r\n:2\r\n:0\r\n" + form},
+		{"GET CHUNK -1 2 0 FROM world", form},
+	} {
+		t.Run(tc.statement, func(t *testing.T) {
+			uri, done := fakeMigrationServer(t, []string{"DESCRIBE world", tc.statement}, []string{describe, tc.reply})
+			var out, failure bytes.Buffer
+			code := run([]string{"--uri", uri, "--json", tc.statement}, strings.NewReader(""), &out, &failure)
+			waitSlotServer(t, done)
+			const diagnostic = `"code":"SCHEMA_MISMATCH","class":"reread","reason":"schema_mismatch","keys":{"actual":7,"current":8,"reason":"schema_mismatch","table":"world"}`
+			if code != 2 || out.Len() != 0 || !strings.Contains(failure.String(), diagnostic) {
+				t.Fatal(code, out.String(), failure.String())
+			}
+		})
+	}
+}
+
+func TestPointListBlockReadsWire(t *testing.T) {
+	describe := watchWireMap("table", watchWireBulk("world"), "version", ":7\r\n",
+		"columns", "*2\r\n"+admissionColumn("n", "u8", 1)+admissionColumn("payload", "bytes(2)", 2),
+		"chunk", "*2\r\n:2\r\n:2\r\n", "large", "*2\r\n:4\r\n:4\r\n", "options", describeOptionsWire(1048576),
+		"epoch", watchWireBulk(watchEpoch), "revision", ":9\r\n", "dims", ":2\r\n", "chunk_columns", "*0\r\n")
+	const one = "GET BLOCKS (0 0) FROM world COLUMNS payload"
+	const points = "GET BLOCKS (-1 2), (0 0), (2 0), (-1 2) FROM world COLUMNS payload"
+	const row = "*1\r\n$2\r\nAB\r\n"
+	const versioned = "*4\r\n*2\r\n:9\r\n" + row + "*2\r\n_\r\n_\r\n*2\r\n:9\r\n_\r\n*2\r\n:9\r\n" + row
+	for _, tc := range []struct {
+		name, statement, reply, want string
+		json                         bool
+		exit                         int
+	}{
+		{"bare", one, "*1\r\n" + row, "[[\"4142\"]]\n", true, 0},
+		{"schema", one + " WITH SCHEMA", "*2\r\n:7\r\n*1\r\n" + row, "[7,[[\"4142\"]]]\n", true, 0},
+		{"version", points + " WITH VERSION", versioned, "[[9,[\"4142\"]],[null,null],[9,null],[9,[\"4142\"]]]\n", true, 0},
+		{"both", points + " WITH SCHEMA WITH VERSION", "*2\r\n:7\r\n" + versioned, "[7,[[9,[\"4142\"]],[null,null],[9,null],[9,[\"4142\"]]]]\n", true, 0},
+		{"text", points + " WITH VERSION WITH SCHEMA", "*2\r\n:7\r\n" + versioned, "schema_version = 7\n1) [9, [x'4142']]\n2) [NULL, NULL]\n3) [9, NULL]\n4) [9, [x'4142']]\n", false, 0},
+		{"wrong count", one, "*0\r\n", "expected 1 point entries", true, 1},
+		{"wrong type", "GET BLOCKS (-1 2), (0 0) FROM world COLUMNS payload", "*2\r\n" + row + "*1\r\n:9\r\n", "invalid value for column payload", false, 1},
+		{"wrong version envelope", one + " WITH VERSION", "*1\r\n" + row, "point 1 needs a version and row", true, 1},
+		{"different schema", one + " WITH SCHEMA", "*2\r\n:8\r\n*1\r\n" + row, `"code":"SCHEMA_MISMATCH","class":"reread"`, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uri, done := fakeMigrationServer(t, []string{"DESCRIBE world", tc.statement}, []string{describe, tc.reply})
+			var out, failure bytes.Buffer
+			args := []string{"--uri", uri}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			code := run(append(args, tc.statement), strings.NewReader(""), &out, &failure)
+			waitSlotServer(t, done)
+			if code != tc.exit {
+				t.Fatal(code, out.String(), failure.String())
+			}
+			if code == 0 && (out.String() != tc.want || failure.Len() != 0) ||
+				code != 0 && (out.Len() != 0 || !strings.Contains(failure.String(), tc.want)) {
+				t.Fatal(out.String(), failure.String())
+			}
+		})
+	}
+}
+
 func foundationSchemaPush() string {
 	return ">2\r\n" + watchWireBulk("schema") + watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":1\r\n", "schema_version", ":1\r\n", "dims", ":2\r\n", "columns", "*1\r\n"+slotWireColumn(), "chunk_columns", "*0\r\n", "future", "%0\r\n")
 }

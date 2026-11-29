@@ -5,12 +5,6 @@ import (
 	"fmt"
 )
 
-// ReplicationInfo is the local directory state reported at login.
-type ReplicationInfo struct {
-	Role     string
-	ReadOnly bool
-}
-
 // PrimaryEpoch inspects the serving state of table on this connection. It
 // returns the epoch of a writable primary or the reason it was excluded.
 func (c *Client) PrimaryEpoch(table string) (epoch, refusal string, err error) {
