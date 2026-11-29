@@ -214,7 +214,7 @@ func discoveryRecoveryRequired(err error) bool {
 	if !errors.As(err, &server) || server.Code != "INTERNAL" {
 		return false
 	}
-	// The server sends these recovery refusals without a reason key.
+	// These recovery refusals share the generic reason=internal.
 	switch server.Message {
 	case "migration outcome is unknown; restart the server before retrying the same named step",
 		"feature activation completion failed; restart the server to recover",

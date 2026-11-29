@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
+	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
 )
 
 func TestParseGlobalFlagsDefaults(t *testing.T) {
@@ -29,6 +30,9 @@ func TestParseGlobalFlagsDefaults(t *testing.T) {
 func TestParseGlobalFlagsCustomValues(t *testing.T) {
 	opts, args, err := parseGlobalFlags([]string{
 		"--uri", "chunks://bot@example.com:9999/",
+		"--endpoint", "replica.example:4243",
+		"--endpoint", "[::1]",
+		"--table", "world",
 		"--user", "admin",
 		"--password-file", "pw.txt",
 		"--new-password-file", "new.txt",
@@ -45,6 +49,10 @@ func TestParseGlobalFlagsCustomValues(t *testing.T) {
 		!opts.TLSInsecure || opts.TLSServerName != "example.com" {
 		t.Fatalf("unexpected options: %+v", opts)
 	}
+	wantEndpoints := []chunkuri.Endpoint{{Host: "replica.example", Port: 4243}, {Host: "::1", Port: chunkuri.DefaultPort}}
+	if opts.Table != "world" || !reflect.DeepEqual(opts.Endpoints, wantEndpoints) {
+		t.Fatalf("unexpected route: table %q, endpoints %+v", opts.Table, opts.Endpoints)
+	}
 	if !reflect.DeepEqual(opts.Statement, statementOptions{json: true, blocks: true, in: "a.bin", out: "b.bin", newPasswordFile: "new.txt"}) {
 		t.Fatalf("unexpected statement options: %+v", opts.Statement)
 	}
@@ -57,9 +65,14 @@ func TestParseGlobalFlagsErrors(t *testing.T) {
 	if _, _, err := parseGlobalFlags([]string{"--help"}, io.Discard); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("expected flag.ErrHelp, got %v", err)
 	}
-	// Statements name their table; --table is gone.
-	if _, _, err := parseGlobalFlags([]string{"--table", "x", "PING"}, io.Discard); err == nil {
-		t.Fatal("expected an error for --table")
+	for _, name := range []string{"--table", "--endpoint"} {
+		if _, _, err := parseGlobalFlags([]string{name}, io.Discard); err == nil || !strings.Contains(err.Error(), "flag needs an argument") {
+			t.Errorf("%s without a value: got %v, want an argument error", name, err)
+		}
+	}
+	if _, _, err := parseGlobalFlags([]string{"--endpoint", "replica.example:65536", "PING"}, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "invalid port") {
+		t.Errorf("invalid --endpoint port: got %v", err)
 	}
 	// Users replace the token.
 	if _, _, err := parseGlobalFlags([]string{"--token", "x", "PING"}, io.Discard); err == nil {

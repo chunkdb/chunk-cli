@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	successorEpoch = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	firstWrite     = "SET BLOCK 0 0 IN world v = 7"
-	nextWrite      = "SET BLOCK 0 1 IN world v = 8"
+	successorEpoch         = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	firstWrite             = "SET BLOCK 0 0 IN world v = 7"
+	nextWrite              = "SET BLOCK 0 1 IN world v = 8"
+	statusPermissionDenied = "-ERR PERMISSION_DENIED reason=permission_denied right=MONITOR%20or%20ADMIN table=* MONITOR or ADMIN on *; ask an administrator to grant this right\r\n"
 )
 
 func primaryHello(role, readOnly string) retryExchange {
@@ -141,7 +142,7 @@ func TestMultiAddressSkipsPeerInRecovery(t *testing.T) {
 	for _, first := range []bool{true, false} {
 		fenced, fencedDone := retryFixture(t, [][]retryExchange{{
 			primaryHello("unknown", "#f\r\n"),
-			{"SHOW STATUS", "-ERR INTERNAL migration outcome is unknown; restart the server before retrying the same named step\r\n"}, {},
+			{"SHOW STATUS", "-ERR INTERNAL reason=internal migration outcome is unknown; restart the server before retrying the same named step\r\n"}, {},
 		}})
 		primary, primaryDone := retryFixture(t, [][]retryExchange{{
 			primaryHello("primary", "#f\r\n"), worldStatus("ok", "primary", watchEpoch), {firstWrite, ":9\r\n"},
@@ -189,7 +190,7 @@ func TestMultiAddressRetriesAdmissionRefusals(t *testing.T) {
 func TestMultiAddressUsesDescribeWithTableRead(t *testing.T) {
 	a, aDone := retryFixture(t, [][]retryExchange{{primaryHello("primary", "#t\r\n"), {}}})
 	b, bDone := retryFixture(t, [][]retryExchange{{
-		primaryHello("mixed", "#f\r\n"), {"SHOW STATUS", "-ERR PERMISSION_DENIED missing MONITOR\r\n"},
+		primaryHello("mixed", "#f\r\n"), {"SHOW STATUS", statusPermissionDenied},
 		{"DESCRIBE world", admissionDescribe(watchEpoch, 1, slotWireColumn(), 1, 2)},
 		{firstWrite, ":9\r\n"},
 	}})
@@ -205,7 +206,7 @@ func TestMultiAddressReplicationWatchExplainsMissingDiscoveryGrant(t *testing.T)
 	a, aDone := retryFixture(t, [][]retryExchange{{primaryHello("primary", "#t\r\n"), {}}})
 	b, bDone := retryFixture(t, [][]retryExchange{{
 		primaryHello("mixed", "#f\r\n"),
-		{"SHOW STATUS", "-ERR PERMISSION_DENIED reason=permission_denied right=MONITOR%20or%20ADMIN table=* MONITOR or ADMIN on *; ask an administrator to grant this right\r\n"},
+		{"SHOW STATUS", statusPermissionDenied},
 		{"DESCRIBE world", "-ERR PERMISSION_DENIED reason=permission_denied right=READ table=world READ on world; ask an administrator to grant this right\r\n"}, {},
 	}})
 	var failure bytes.Buffer
@@ -381,7 +382,7 @@ func TestMultiAddressWatchReportsMissingSlot(t *testing.T) {
 	second, secondDone := retryFixture(t, [][]retryExchange{
 		{primaryHello("follower", "#f\r\n"), worldStatus("ok", "follower", watchEpoch), {}},
 		{primaryHello("primary", "#f\r\n"), worldStatus("ok", "primary", successorEpoch),
-			{statement + " AFTER " + watchEpoch + " 3", "-ERR INVALID_ARGUMENT unknown feed slot: consumer\r\n"}, {}},
+			{statement + " AFTER " + watchEpoch + " 3", "-ERR INVALID_ARGUMENT reason=invalid_argument unknown feed slot: consumer\r\n"}, {}},
 	})
 	watch, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--takeover", "--ack-every", "2"}, false)
 	if err != nil {
@@ -390,7 +391,7 @@ func TestMultiAddressWatchReportsMissingSlot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	err = runWatch(ctx, globalOptions{URI: multiURI(first, second), Timeout: time.Second}, watch, console{}, io.Discard)
-	if err == nil || err.Error() != "INVALID_ARGUMENT unknown feed slot: consumer" {
+	if err == nil || err.Error() != "INVALID_ARGUMENT reason=invalid_argument unknown feed slot: consumer" {
 		t.Fatal(err)
 	}
 	waitSlotServer(t, firstDone)
