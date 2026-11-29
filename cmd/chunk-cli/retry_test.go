@@ -43,6 +43,12 @@ func retryFixture(t *testing.T, sessions [][]retryExchange) (string, <-chan erro
 					session = append([]retryExchange{{"HELLO 3", admissionHello()}}, session...)
 				}
 				for _, exchange := range session {
+					if exchange.command == "" {
+						if b, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+							return fmt.Errorf("expected client to disconnect without sending another statement, got %q: %v", b, err)
+						}
+						return nil
+					}
 					if err := expectSlotLine(r, exchange.command); err != nil {
 						return err
 					}

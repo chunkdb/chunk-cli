@@ -52,6 +52,7 @@ type ServerInfo struct {
 	MaxAreaChunks    uint64
 	MaxResponseBytes uint64
 	MaxScanLimit     uint64
+	Replication      *ReplicationInfo
 	// ServerSignature is the SCRAM server-final message of a login
 	// (v=<signature>), empty without a user.
 	ServerSignature string

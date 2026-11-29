@@ -101,6 +101,14 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 			info.Features = append(info.Features, string(feature.Bulk))
 		}
 	}
+	if replication, found := reply.Lookup("replication"); found {
+		role, hasRole := replication.Lookup("role")
+		readOnly, hasReadOnly := replication.Lookup("read_only")
+		if replication.Kind != KindMap || !hasRole || role.Kind != KindBulk || !hasReadOnly || readOnly.Kind != KindBool {
+			return bad("replication")
+		}
+		info.Replication = &ReplicationInfo{Role: string(role.Bulk), ReadOnly: readOnly.Bool}
+	}
 	required := info.Supports("protocol_foundation")
 	for key, dest := range map[string]*uint64{"connection_id": &info.ConnectionID, "idle_timeout_ms": &info.IdleTimeoutMS} {
 		value, found := reply.Lookup(key)

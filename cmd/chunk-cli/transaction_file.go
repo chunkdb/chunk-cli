@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
-	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
 )
 
 // transactionStatements snapshots the input before any request is sent.
@@ -84,11 +83,11 @@ func runTransactionFile(ctx context.Context, opts globalOptions, args []string, 
 	if err != nil {
 		return err
 	}
-	uri, err := chunkuri.Parse(opts.URI)
+	target, err := newConnectionTarget(opts, nil, statements...)
 	if err != nil {
 		return err
 	}
-	login, err := loginFor(opts, uri, term)
+	login, err := loginFor(opts, target.endpoints[0], term)
 	if err != nil {
 		return err
 	}
@@ -98,9 +97,9 @@ func runTransactionFile(ctx context.Context, opts globalOptions, args []string, 
 	}
 	for attempt := 0; ; attempt++ {
 		var output bytes.Buffer
-		client, err := connectWatchLogin(ctx, opts, uri, login)
+		client, _, err := target.open(ctx, login)
 		if err == nil {
-			err = watchCall(ctx, client, func() error {
+			err = connectionCall(ctx, client, func() error {
 				txn := &shellTxn{}
 				statementOpts := statementOptions{json: opts.Statement.json}
 				if err := txn.control(client, txnBegin, begin, statementOpts, &output); err != nil {
@@ -115,6 +114,10 @@ func runTransactionFile(ctx context.Context, opts globalOptions, args []string, 
 			})
 			// Closing discards any open transaction before the next attempt.
 			_ = client.Close()
+			if target.multi() && needsRediscovery(client, err) {
+				target.rediscover(ctx, login)
+				return err
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -122,6 +125,13 @@ func runTransactionFile(ctx context.Context, opts globalOptions, args []string, 
 		if err == nil {
 			_, err = io.Copy(stdout, &output)
 			return err
+		}
+		var unavailable *primaryDiscoveryError
+		if attempt < limit && errors.As(err, &unavailable) {
+			if err := retryPause(ctx, attempt); err != nil {
+				return err
+			}
+			continue
 		}
 		// A reread error repeats on the same statements, and a lost
 		// connection may have committed: neither is run again.
