@@ -47,10 +47,7 @@ func ValidateSectionedChunkMutation(schema *Schema, columns []string, data []byt
 		return err
 	}
 	if form.header.schema != schema.Version {
-		return &ServerError{Code: "SCHEMA_MISMATCH", Keys: map[string]string{
-			"actual": fmt.Sprint(form.header.schema), "current": fmt.Sprint(schema.Version),
-			"reason": "schema_mismatch", "table": schema.Table,
-		}}
+		return NewSchemaMismatch(schema.Table, schema.Version, form.header.schema)
 	}
 	_, err = decodeSectionedChunkForm(schema, columns, data, sectionedDecodeOptions{preserveMetadata: len(columns) != 0})
 	return err
@@ -67,7 +64,7 @@ func decodeSectionedChunkForm(schema *Schema, columns []string, data []byte, opt
 		return nil, err
 	}
 	if form.header.schema != schema.Version {
-		return bad("schema version mismatch")
+		return nil, NewSchemaMismatch(schema.Table, schema.Version, form.header.schema)
 	}
 	width, height, depth := schema.ChunkWidth, schema.ChunkHeight, 1
 	if schema.Dims == 3 {

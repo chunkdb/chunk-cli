@@ -65,14 +65,14 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - Written empty chunks retain their versioned form while their stored or cached state remains.
 - Chunk replies show version, schema version, commit time, chunk columns and presence count; `--blocks` adds rows.
 - Area replies group blocks by chunk.
-- `GET AREA ... SCALE k USING reduction` chunks print `scale = k USING reduction`, and their presence count and `--blocks` rows count samples; JSON adds `scale` and `reduction`.
+- `GET AREA ... SCALE k USING reduction` chunks print `scale = k USING reduction`. Presence counts and `--blocks` rows count samples. Each sample's coordinates give the lowest block coordinate of its group on every axis. JSON includes `scale` and `reduction`.
 - `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}` with `x`, `y`, optional `z` and the selected columns in each row.
-- GET AREA and GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
+- GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - Writes print the affected chunk's new version.
 
 Values print as CQL literals: numbers, booleans, `NULL`, quoted text, `x'hex'` bytes and `b'bits'`.
 Bits print lowest bit first.
-JSON uses objects for blocks, hex strings for bytes and strings for bits.
+JSON uses objects for GET BLOCK values, hex strings for bytes and strings for bits.
 Schema defaults in JSON use the column's type, including hex for bytes and the lowest bit first for bits.
 
 Integers print exactly.
@@ -121,7 +121,7 @@ One migration can contain up to 64 semicolon-separated steps. Its history entry 
 | Error | When | What to do |
 | --- | --- | --- |
 | `VERSION_MISMATCH` | A conditional write has an outdated version | Read the chunk again before retrying. SWAP TABLES, RESTORE TABLE and ALTER TABLE RENAME TO can invalidate a version even if the statement fails. |
-| `SCHEMA_MISMATCH` | An imported chunk has an outdated schema | Export the chunk again |
+| `SCHEMA_MISMATCH` | A reply or imported form uses a different schema version | Read the schema again before retrying a read. Export the chunk again before retrying an import. |
 | NULL binary export | `--out` receives a NULL reply | Write data before exporting |
 | `AUTH_REQUIRED` | No login is supplied | Follow [Connection](CONNECTION.md) |
 | `DISK_FULL reason=min_free_disk` | Free bytes are below the server floor | Free space. The error reports `available` and `limit`. |
@@ -133,7 +133,8 @@ One migration can contain up to 64 semicolon-separated steps. Its history entry 
 | `CONFLICT reason=history_limit` | Retained transaction states reached the table or server history limit | Rerun the whole transaction. |
 
 Failed commands print `error: <CODE> <keys> <message>` to stderr.
-With `--json`, stderr contains `{error:{code,class,reason,keys,message}}`; `reason` is the server's `reason` key, or null; local failures use `CLIENT_ERROR`, class `fatal` and a null `reason`.
+With `--json`, stderr contains `{error:{code,class,reason,keys,message}}`. The `reason` is null when absent. Local failures without a protocol code use `CLIENT_ERROR`.
+For block and chunk reads and chunk imports, the CLI reports a locally detected `SCHEMA_MISMATCH` with `reason=schema_mismatch`, the `table` name, `current` from DESCRIBE and `actual` from the reply or imported form.
 Unknown error codes are fatal; unknown keys remain diagnostic strings.
 A connection lost after a statement was sent exits 5 and reports `CLIENT_ERROR` with class `unknown_outcome`, since the statement may have applied; inside a transaction only `COMMIT` does, because the server rolls back the statements before it.
 Classification depends only on the error code, never message text or keys.
@@ -148,7 +149,7 @@ Classification depends only on the error code, never message text or keys.
 
 [Transaction files](TRANSACTIONS.md#transaction-files) retry known retryable errors; one-shot and interactive statements are not retried.
 Watches reconnect unless `--no-reconnect` is supplied; see [Connection](CONNECTION.md#watch-reconnection).
-The interactive shell prints statement errors and continues; its exit status describes the session, rather than each statement.
+The interactive shell prints recoverable statement errors and continues. If the connection becomes unusable, the shell prints the error once using that line's output mode and exits with its error status.
 A refused NULL export leaves an existing output file unchanged.
 
 ## Examples
@@ -260,7 +261,8 @@ max(kind) = 3
 
 In JSON, integers beyond 2^53 - 1, such as a large `SUM`, print as decimal strings.
 
-GET BLOCKS and AGGREGATE BLOCKS take inclusive block-coordinate bounds. GET AREA, GET BLOCKS, AGGREGATE and SCAN CHUNKS take `WHERE condition`, which keeps the present blocks for which the condition is true.
+GET BLOCKS with `TO` and AGGREGATE BLOCKS take inclusive block-coordinate bounds. GET AREA, rectangular GET BLOCKS, AGGREGATE and SCAN CHUNKS take `WHERE condition`, which keeps the present blocks for which the condition is true.
+`GET BLOCKS (x y), (x y) FROM table` prints rows in request order, including duplicates and nulls. Present rows are arrays of typed values in `COLUMNS` order or, by default, schema order. `WITH VERSION` wraps each row as `[chunk_version, row_or_null]`. In JSON, `WITH SCHEMA` wraps the complete result as `[schema_version, entries]`. Text prints the schema version above the entries.
 
 ```sh docs-check-shell
 chunk-cli --uri "$CHUNKDB_URI" --json "AGGREGATE BLOCKS 1 1 TO 1 1 FROM world COUNT(*), SUM(kind) BY CHUNK"
@@ -350,7 +352,7 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 
 ## Area pages
 
-LIMIT or AFTER selects a GET AREA or GET BLOCKS page and requires the server's `area_paging` capability.
+LIMIT or AFTER selects a GET AREA or rectangular GET BLOCKS page and requires the server's `area_paging` capability.
 A page bounds visited cells, including empty cells, so an empty chunk list can still have a continuation.
 Continue the same selector strictly AFTER the returned coordinate while `more` is true.
 The final page has `more = false` and `after = NULL`.

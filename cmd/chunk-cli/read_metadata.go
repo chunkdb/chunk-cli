@@ -50,7 +50,7 @@ func printReadMetadata(w io.Writer, schema *chunkclient.Schema, info statementIn
 			return bad(fmt.Errorf("GET: invalid schema version: %w", err))
 		}
 		if version != schema.Version {
-			return &chunkclient.ServerError{Code: "SCHEMA_MISMATCH", Keys: map[string]string{"expected": fmt.Sprint(schema.Version), "actual": fmt.Sprint(version)}, Message: "re-read schema before decoding values"}
+			return chunkclient.NewSchemaMismatch(schema.Table, schema.Version, version)
 		}
 		fields = append(fields, jsonField{"schema_version", version})
 		fmt.Fprintf(&out, "schema_version = %d\n", version)

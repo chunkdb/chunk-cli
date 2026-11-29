@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"strings"
@@ -192,6 +193,19 @@ func TestFoundationErrorCodesAndMetadata(t *testing.T) {
 		if e.ExitCode() != exit {
 			t.Fatal(code, e.RetryClass(), e.ExitCode())
 		}
+	}
+}
+
+func TestSchemaMismatchMatchesServerKeys(t *testing.T) {
+	const wire = "-ERR SCHEMA_MISMATCH current=2 actual=1 table=world reason=schema_mismatch the chunk was encoded for schema version 1; use DESCRIBE world and encode the chunk again with the current columns\r\n"
+	_, err := readReply(bufio.NewReader(strings.NewReader(wire)))
+	var server *ServerError
+	if !errors.As(err, &server) {
+		t.Fatal(err)
+	}
+	local := NewSchemaMismatch("world", 2, 1)
+	if local.Code != server.Code || !maps.Equal(local.Keys, server.Keys) || local.RetryClass() != "reread" || local.ExitCode() != 2 {
+		t.Fatal(local, server)
 	}
 }
 

@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestArchiveStatusWire(t *testing.T) {
@@ -91,34 +94,54 @@ func TestCommitTimeDefaultWire(t *testing.T) {
 			"null", nullable, "required", "#f\r\n", "default", value)
 	}
 	const marker = "COMMIT_TIME"
-	describe := func(nullable string) string {
+	tableRecord := func(nullable string, includeRevision bool) string {
 		columns := "*3\r\n" + column(":1\r\n", "updated", "u64", nullable, watchWireBulk(marker)) +
 			column(":2\r\n", "expires", "u64", "#t\r\n", "_\r\n") +
 			column(":3\r\n", "label", "text(16)", "#f\r\n", watchWireBulk(marker))
-		return watchWireMap("table", watchWireBulk("world"), "version", ":1\r\n", "columns", columns,
+		fields := []string{"table", watchWireBulk("world"), "version", ":1\r\n", "columns", columns,
 			"chunk", "*2\r\n:2\r\n:2\r\n", "large", "*2\r\n:4\r\n:4\r\n",
-			"options", watchWireMap("expire_column", watchWireBulk("expires")),
-			"epoch", watchWireBulk(watchEpoch), "revision", "_\r\n", "dims", ":2\r\n", "chunk_columns", "*0\r\n")
+			"options", describeOptionsWire(1048576, "expire_column", watchWireBulk("expires")),
+			"epoch", watchWireBulk(watchEpoch)}
+		if includeRevision {
+			fields = append(fields, "revision", ":0\r\n")
+		}
+		return watchWireMap(append(fields, "dims", ":2\r\n", "chunk_columns", "*0\r\n")...)
 	}
-	checkAdminReply(t, "DESCRIBE world", describe("#f\r\n"),
+	const defaultJSON = `"name":"updated","type":"u64","null":false,"required":false,"default":"COMMIT_TIME"`
+	describe := tableRecord("#f\r\n", true)
+	checkAdminReply(t, "DESCRIBE world", describe,
 		"updated u64 DEFAULT COMMIT_TIME\n  expires u64 NULL\n  label text(16) DEFAULT 'COMMIT_TIME'",
-		`"name":"updated","type":"u64","null":false,"required":false,"default":"COMMIT_TIME"`)
-	checkBadAdminReply(t, "DESCRIBE world", describe("#t\r\n"), "invalid default for column updated")
+		defaultJSON)
+	checkBadAdminReply(t, "DESCRIBE world", tableRecord("#t\r\n", true), "invalid default for column updated")
 
 	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":0\r\n")
 	schema := ">2\r\n" + watchWireBulk("schema") + watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":1\r\n",
 		"schema_version", ":2\r\n", "dims", ":2\r\n",
 		"columns", "*1\r\n"+column(":1\r\n", "updated", "u64", "#f\r\n", watchWireBulk(marker)), "chunk_columns", "*0\r\n")
+	change := ">10\r\n" + watchWireBulk("change") + watchWireBulk(watchEpoch) +
+		":2\r\n:123\r\n_\r\n:2\r\n*1\r\n*4\r\n:0\r\n:0\r\n_\r\n*1\r\n:123\r\n_\r\n_\r\n*0\r\n"
 	uri, done := retryFixture(t, [][]retryExchange{
-		{{"DESCRIBE world", describe("#f\r\n")}},
-		{{"WATCH world", start + schema + "-ERR NO_TABLE reason=no_table table 'world' does not exist; use SHOW TABLES to list accessible tables\r\n"}},
+		{{"DESCRIBE world", describe}},
+		{{"WATCH world", start + schema + change}},
 	})
 	var out, failure bytes.Buffer
-	code := run([]string{"--uri", uri, "watch", "world", "--json"}, strings.NewReader(""), &out, &failure)
+	code := run([]string{"--uri", uri, "watch", "world", "--json", "--no-reconnect"}, strings.NewReader(""), &out, &failure)
 	waitSlotServer(t, done)
-	if code != 1 || !strings.Contains(out.String(), `"default":"COMMIT_TIME"`) ||
-		!strings.Contains(failure.String(), `"code":"NO_TABLE","class":"fatal","reason":"no_table"`) {
+	if code != 1 || !strings.Contains(out.String(), defaultJSON) || !strings.Contains(out.String(), `"after":{"updated":123}`) {
 		t.Fatal(code, out.String(), failure.String())
+	}
+
+	entry := watchWireMap("kind", watchWireBulk("table"), "action", watchWireBulk("create"),
+		"name", watchWireBulk("world"), "table", "_\r\n", "data", tableRecord("#f\r\n", false))
+	catalog := ">8\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) + ":0\r\n:123\r\n_\r\n*1\r\n" + entry + "_\r\n#t\r\n"
+	uri, done = retryFixture(t, [][]retryExchange{{{"WATCH CATALOG", start + catalog}}})
+	out.Reset()
+	err := runWatch(t.Context(), globalOptions{URI: uri, Timeout: time.Second},
+		watchOptions{catalog: true, statement: "WATCH CATALOG", json: true, noReconnect: true}, console{}, &out)
+	waitSlotServer(t, done)
+	const optionsJSON = `"options":{"durability_mode":"relaxed","checkpoint_updates":256,"checkpoint_wal_bytes":1048576,"wal_group_commit_updates":8,"checkpoint_compression":"none","var_max_chunk_bytes":1048576,"feed_buffer_bytes":67108864,"slot_max_bytes":1073741824,"expire_column":"expires"}`
+	if !errors.Is(err, io.EOF) || !strings.Contains(out.String(), defaultJSON) || !strings.Contains(out.String(), optionsJSON) || !strings.Contains(out.String(), `"whole":true`) {
+		t.Fatal(err, out.String())
 	}
 }
 

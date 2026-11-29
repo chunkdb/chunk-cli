@@ -479,6 +479,13 @@ func blockAxes(chunk *chunkclient.Chunk, cx, cy int64, i int, z []int64) ([]any,
 		widths = append(widths, chunk.Depth)
 		local = append(local, i/(chunk.Width*chunk.Height))
 	}
+	// Sample dimensions and offsets are measured in groups of scale blocks.
+	if chunk.Scale != 0 {
+		for axis := range widths {
+			widths[axis] *= chunk.Scale
+			local[axis] *= chunk.Scale
+		}
+	}
 	values, text := make([]any, len(coordinates)), make([]string, len(coordinates))
 	for axis, coordinate := range coordinates {
 		absolute := new(big.Int).Mul(big.NewInt(coordinate), big.NewInt(int64(widths[axis])))

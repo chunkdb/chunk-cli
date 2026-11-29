@@ -14,6 +14,20 @@ type ServerError struct {
 	Keys    map[string]string
 }
 
+// NewSchemaMismatch reports a locally detected mismatch with the current schema.
+func NewSchemaMismatch(table string, current, actual uint64) *ServerError {
+	return &ServerError{
+		Code:    "SCHEMA_MISMATCH",
+		Message: "schema version mismatch. Use DESCRIBE to refresh the schema",
+		Keys: map[string]string{
+			"current": strconv.FormatUint(current, 10),
+			"actual":  strconv.FormatUint(actual, 10),
+			"reason":  "schema_mismatch",
+			"table":   table,
+		},
+	}
+}
+
 func decodeErrorKey(value string) string {
 	if decoded, err := url.PathUnescape(value); err == nil {
 		return decoded

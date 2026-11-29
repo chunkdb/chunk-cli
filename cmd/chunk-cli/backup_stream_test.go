@@ -1,15 +1,22 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 )
 
 func backupContainerFixture() (inventory, payload, tableManifest, trailer []byte) {
@@ -107,5 +114,87 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 				t.Fatal("temporary backup left behind", entries, err)
 			}
 		})
+	}
+}
+
+const backupStreamPipelineRefusal = "-ERR INVALID_ARGUMENT reason=backup_stream_pipeline BACKUP STREAM requires a connection without pipelined input\r\n"
+
+func TestBackupStreamRefusalWire(t *testing.T) {
+	uri, done := rawAdmissionServer(t, func(conn net.Conn, r *bufio.Reader) error {
+		if err := expectSlotLine(r, "PING"); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(conn, "+PONG\r\n"); err != nil {
+			return err
+		}
+		if err := expectSlotLine(r, "BACKUP STREAM"); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(conn, backupStreamPipelineRefusal); err != nil {
+			return err
+		}
+		if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+			return fmt.Errorf("expected the client to close the refused backup connection, got %v", err)
+		}
+		return nil
+	})
+	client, err := connect(globalOptions{URI: uri, Timeout: time.Second}, console{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var out bytes.Buffer
+	txn := &shellTxn{}
+	if err := execute(client, txn, "BACKUP STREAM", statementOptions{}, &out, console{}); err == nil ||
+		!strings.Contains(err.Error(), "needs an output file") || client.Broken() != nil || out.Len() != 0 {
+		t.Fatal(err, client.Broken(), out.String())
+	}
+	if err := execute(client, txn, "PING", statementOptions{}, &out, console{}); err != nil || out.String() != "PONG\n" {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "backup.ckst")
+	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = execute(client, txn, "BACKUP STREAM", statementOptions{out: target}, &out, console{})
+	var server *chunkclient.ServerError
+	if !errors.As(err, &server) || server.Code != "INVALID_ARGUMENT" || server.Keys["reason"] != "backup_stream_pipeline" ||
+		client.Broken() != server || out.Len() != 0 {
+		t.Fatal(err, client.Broken(), out.String())
+	}
+	if _, err := client.Do("PING"); err == nil || !strings.Contains(err.Error(), "unusable") {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "old" {
+		t.Fatal(string(data), err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	waitSlotServer(t, done)
+}
+
+func TestShellBackupStreamRefusalReportsOnce(t *testing.T) {
+	uri, done := rawAdmissionServer(t, func(conn net.Conn, r *bufio.Reader) error {
+		if err := expectSlotLine(r, "BACKUP STREAM"); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(conn, backupStreamPipelineRefusal); err != nil {
+			return err
+		}
+		if line, err := r.ReadString('\n'); line != "" || !errors.Is(err, io.EOF) {
+			return fmt.Errorf("shell sent another statement after the refusal: %q, %v", line, err)
+		}
+		return nil
+	})
+	var out, failure bytes.Buffer
+	input := "--json --out " + filepath.Join(t.TempDir(), "backup.ckst") + " BACKUP STREAM\nPING\n"
+	code := run([]string{"--uri", uri, "shell"}, strings.NewReader(input), &out, &failure)
+	waitSlotServer(t, done)
+	const want = `{"error":{"code":"INVALID_ARGUMENT","class":"fatal","reason":"backup_stream_pipeline","keys":{"reason":"backup_stream_pipeline"},"message":"BACKUP STREAM requires a connection without pipelined input"}}`
+	if code != 1 || out.String() != "chunk> " || failure.String() != want+"\n" {
+		t.Fatal(code, out.String(), failure.String())
 	}
 }

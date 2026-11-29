@@ -145,7 +145,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	} else if strings.EqualFold(rest[0], "migrations") {
 		err = listMigrations(client, stdout, opts.Statement)
 	} else if shell {
-		err = runShell(client, term, stdout, opts.Statement)
+		return runShell(client, term, stdout, opts.Statement)
 	} else {
 		stop := cancelOnInterrupt(client, reconnect, stderr)
 		err = execute(client, nil, statement, opts.Statement, stdout, term)
@@ -215,7 +215,7 @@ func loginError(login chunkclient.Login, err error) error {
 // BEGIN, COMMIT and ROLLBACK run on the shell's connection, and the prompt
 // shows an open transaction; leaving the shell closes the connection, which
 // rolls an open transaction back.
-func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaults statementOptions) error {
+func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaults statementOptions) int {
 	stderr := term.out
 	txn := &shellTxn{}
 	scanner := bufio.NewScanner(term.in)
@@ -226,20 +226,20 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 			prompt = "chunk*> "
 		}
 		if _, err := fmt.Fprint(stdout, prompt); err != nil {
-			return fmt.Errorf("write prompt: %w", err)
+			return printError(stderr, fmt.Errorf("write prompt: %w", err), defaults.json)
 		}
 		if !scanner.Scan() {
 			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("read shell input: %w", err)
+				return printError(stderr, fmt.Errorf("read shell input: %w", err), defaults.json)
 			}
-			return nil
+			return 0
 		}
 		line := strings.TrimSpace(scanner.Text())
 		switch strings.ToLower(line) {
 		case "":
 			continue
 		case "exit", "quit":
-			return nil
+			return 0
 		case "help":
 			fmt.Fprint(stdout, shellHelp)
 			continue
@@ -248,11 +248,14 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 		if err == nil {
 			err = execute(client, txn, statement, opts, stdout, term)
 		}
+		if broken := client.Broken(); broken != nil {
+			if err == nil {
+				err = broken
+			}
+			return printError(stderr, err, opts.json)
+		}
 		if err != nil {
 			printError(stderr, err, opts.json)
-		}
-		if broken := client.Broken(); broken != nil {
-			return broken
 		}
 	}
 }

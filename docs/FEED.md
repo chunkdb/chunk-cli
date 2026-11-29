@@ -150,7 +150,7 @@ The owner is shown to that user, to users who manage users and to everyone on a 
 A renamed column displays its current name; a dropped column retains its ID with a null name and loses the filtered slot.
 
 JSON events include nullable `tag` and `txn`; changes also include `chunk_changes`.
-Schema events carry dimensions, block columns and chunk columns.
+Schema events carry dimensions, block columns and chunk columns. Schema events and catalog table records show `DEFAULT COMMIT_TIME` columns as `"default":"COMMIT_TIME"` in JSON.
 Progress advances the completed frontier without a mutation.
 Progress is ACK-eligible, but never starts or extends the oldest unacknowledged mutation's deadline.
 Schema, resync, catalog and unknown events are not ACK-eligible.
