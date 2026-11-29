@@ -204,7 +204,7 @@ func loginError(login chunkclient.Login, err error) error {
 	switch {
 	case login.User == "" && errors.Is(err, chunkclient.ErrAuthRequired):
 		return fmt.Errorf("connecting failed: %w (log in with --user or chunk://user:password@host/)", err)
-	case errors.Is(err, chunkclient.ErrAuthFailed) && errors.As(err, &serverErr) && serverErr.Keys["reason"] != "channel_binding":
+	case errors.Is(err, chunkclient.ErrAuthFailed) && errors.As(err, &serverErr) && serverErr.LoginReason() != "channel_binding":
 		return fmt.Errorf("connecting failed: %w (check the password from --password-file, the URI or %s)", err, passwordEnv)
 	}
 	return fmt.Errorf("connecting failed: %w", err)
@@ -250,6 +250,9 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 		}
 		if broken := client.Broken(); broken != nil {
 			if err == nil {
+				if errors.Is(broken, chunkclient.ErrSelfKilled) {
+					return 0
+				}
 				err = broken
 			}
 			return printError(stderr, err, opts.json)

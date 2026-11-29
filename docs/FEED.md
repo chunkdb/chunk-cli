@@ -149,7 +149,8 @@ The server shows `peer` to the watch's user and to clients allowed to list all c
 The owner is shown to that user, to users who manage users and to everyone on a server started with `--auth none`, and is `NULL` otherwise.
 A renamed column displays its current name; a dropped column retains its ID with a null name and loses the filtered slot.
 
-JSON events include nullable `tag` and `txn`; changes also include `chunk_changes`.
+Change and chunks JSON events include `tag` as hex bytes or null and a reserved null `txn`. Changes also include `chunk_changes`. When a write publishes a message, `messages` follows those fields and carries the channel and hex payload.
+If an open slot watch loses its history, the error carries `reason=slot_watch_failed` and `slot_reason` identifies the loss. Opening an already-lost slot reports the loss in `reason`.
 Schema events carry dimensions, block columns and chunk columns. Schema events and catalog table records show `DEFAULT COMMIT_TIME` columns as `"default":"COMMIT_TIME"` in JSON.
 Progress advances the completed frontier without a mutation.
 Progress is ACK-eligible, but never starts or extends the oldest unacknowledged mutation's deadline.
@@ -168,6 +169,8 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --partition 2,3
 ```
 
 Run the two watches in separate terminals. Each watch acknowledges all the partitions it holds after printing eligible events. If you omit `--partition`, the watch holds every partition. A commit that touches several partitions can reach multiple watches at the same revision with different chunks. Use `SHOW SLOTS ON world` to see each partition's acknowledgement, attachment, peer and time since its last ACK. The slot retains history from the lowest acknowledgement, so a partition left behind can cause the entire slot to be lost.
+
+The CLI assigns partitions through `--partition`. Raw protocol clients can also use `WATCH ... SLOT ... MEMBER` for server-assigned partitions. A member start reply carries `epoch`, `revision`, `generation`, and `partitions`. Its ACK includes `GENERATION '<token>'`, and the terminal `[rebalance, epoch, revision]` push ends the old stream. See the server's [member group reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#member-groups).
 
 ## Replace the watched areas
 

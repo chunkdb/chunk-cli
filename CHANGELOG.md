@@ -50,6 +50,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Typed chunk forms carry schema versions; users authenticate with passwords through SCRAM-SHA-256.
 
 ### Fixed
+- Honor structured connection-closing reasons, preserve the underlying `login_reason` on the final failed login, and end the shell successfully after a self-kill. Part of chunkdb/chunkdb#151.
 - Print `--blocks` coordinates for scaled area samples at the origin of each group in block coordinates. Part of chunkdb/chunkdb#353.
 - Report locally detected schema mismatches with `current`, `actual`, `table` and `reason=schema_mismatch`, including when decoding a chunk read. Part of chunkdb/chunkdb#353.
 - Close the backup connection on `INVALID_ARGUMENT reason=backup_stream_pipeline` and report terminal shell errors once using the statement's output mode. Part of chunkdb/chunkdb#353.

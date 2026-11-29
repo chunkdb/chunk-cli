@@ -157,6 +157,9 @@ func TestServerErrorCodes(t *testing.T) {
 	if _, ok := serverErr.CurrentVersion(); ok {
 		t.Fatal("a SYNTAX error has no current version")
 	}
+	if _, ok := (&ServerError{Code: "VERSION_MISMATCH", Message: "current=1043"}).CurrentVersion(); ok {
+		t.Fatal("read a version from diagnostic text")
+	}
 	if sc.Broken() != nil {
 		t.Fatalf("server errors must not break the connection: %v", sc.Broken())
 	}
@@ -234,6 +237,55 @@ func TestPipelineKeepsOrder(t *testing.T) {
 	}
 }
 
+func TestPipelineConnectionClosingReplies(t *testing.T) {
+	for _, tc := range []struct{ code, ordinary, terminal string }{
+		{"BUSY", "reply_budget", "closing_reply_budget"},
+		{"PROTOCOL", "protocol", "request_line_limit"},
+		{"CANCELLED", "cancelled", "connection_killed"},
+		{"AUTH_REQUIRED", "auth_required", "user_dropped"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			makeError := func(reason, diagnostic string) string {
+				return "-ERR " + tc.code + " reason=" + reason + " future=a%20b diagnostic " + diagnostic + "\r\n"
+			}
+			requests := []Request{{Statement: "PING"}, {Statement: "PING"}}
+			ordinary := newScriptedClient(t, makeError(tc.ordinary, tc.terminal)+"+PONG\r\n")
+			replies, err := ordinary.Pipeline(requests)
+			if err != nil || len(replies) != 2 || replies[0].Err == nil || replies[0].Err.Code != tc.code ||
+				replies[1].Value.Text != "PONG" || ordinary.Broken() != nil {
+				t.Fatal(replies, err, ordinary.Broken())
+			}
+			terminal := newScriptedClient(t, makeError(tc.terminal, tc.ordinary))
+			_, err = terminal.Pipeline(requests)
+			var server *ServerError
+			if !errors.As(err, &server) || terminal.Broken() != server || server.Code != tc.code ||
+				server.Keys["reason"] != tc.terminal || server.Keys["future"] != "a b" {
+				t.Fatal(err, terminal.Broken())
+			}
+			if _, err := terminal.Do("PING"); !errors.Is(err, server) {
+				t.Fatal(err)
+			}
+			if sent := terminal.sentText(); sent != "PING\r\nPING\r\n" {
+				t.Fatal(sent)
+			}
+		})
+	}
+}
+
+func TestPipelineSelfKillReply(t *testing.T) {
+	const wire = "%2\r\n$6\r\nkilled\r\n#t\r\n$6\r\nreason\r\n$9\r\nself_kill\r\n"
+	request := Request{Statement: "KILL CONNECTION 1"}
+	single := newScriptedClient(t, wire)
+	reply, err := single.Do(request.Statement)
+	if accepted, checkErr := ParseConnectionControl("KILL CONNECTION", "killed", reply); err != nil || checkErr != nil || !accepted || single.Broken() != ErrSelfKilled {
+		t.Fatal(reply, err, checkErr, single.Broken())
+	}
+	pipeline := newScriptedClient(t, wire)
+	if _, err := pipeline.Pipeline([]Request{request, {Statement: "PING"}}); err != ErrSelfKilled || pipeline.Broken() != ErrSelfKilled {
+		t.Fatal(err, pipeline.Broken())
+	}
+}
+
 func TestMalformedReplyBreaksConnection(t *testing.T) {
 	sc := newScriptedClient(t, "?what\r\n+PONG\r\n")
 	if _, err := sc.Do("PING"); err == nil {
@@ -280,7 +332,9 @@ func TestHelloRefusals(t *testing.T) {
 		reply, user, want string
 		is                error
 	}{
-		{"-ERR PROTOCOL expected HELLO 2\r\n", "", "older chunkdb protocol", nil},
+		{"-ERR PROTOCOL expected HELLO 2\r\n", "", "this chunk-cli needs protocol 3", nil},
+		{"-ERR PROTOCOL reason=hello_required expected HELLO 3\r\n", "", "PROTOCOL reason=hello_required", &ServerError{Code: "PROTOCOL"}},
+		{"-ERR PROTOCOL reason=hello_required diagnostic mentions HELLO 2\r\n", "", "PROTOCOL reason=hello_required", &ServerError{Code: "PROTOCOL"}},
 		{"-ERR UNKNOWN_COMMAND HELLO\r\n", "", "chunkdb 1.x", nil},
 		{"-ERR AUTH_REQUIRED use AUTH <token>\r\n", "bot", "chunkdb 1.x", nil},
 		{"-ERR AUTH_REQUIRED reason=channel_binding this server takes only bound logins\r\n", "bot", "AUTH_REQUIRED reason=channel_binding", ErrAuthRequired},

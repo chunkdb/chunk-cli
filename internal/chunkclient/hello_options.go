@@ -163,10 +163,10 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 			}
 		case "limits":
 			info.Limits = map[string]uint64{}
-			for _, name := range []string{"max_area_chunks", "max_area_response_bytes", "txn_max_written_chunks", "txn_max_read_chunks", "max_watches", "max_returning_rows", "max_expression_nodes"} {
+			for _, name := range []string{"max_area_chunks", "max_area_response_bytes", "txn_max_written_chunks", "txn_max_read_chunks", "max_watches", "max_returning_rows", "max_expression_nodes", "max_message_bytes"} {
 				raw, found := value.Lookup(name)
 				if !found {
-					if required {
+					if required && name != "max_message_bytes" {
 						return bad(name)
 					}
 					continue
@@ -178,6 +178,14 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 				info.Limits[name] = number
 			}
 		}
+	}
+	if replication, found := reply.Lookup("replication"); found {
+		role, _ := replication.Lookup("role")
+		readOnly, _ := replication.Lookup("read_only")
+		if replication.Kind != KindMap || role.Kind != KindBulk || readOnly.Kind != KindBool {
+			return bad("replication")
+		}
+		info.Replication = &ReplicationInfo{Role: string(role.Bulk), ReadOnly: readOnly.Bool}
 	}
 	return nil
 }

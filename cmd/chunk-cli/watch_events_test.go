@@ -14,7 +14,7 @@ import (
 
 func TestWatchMessagesWire(t *testing.T) {
 	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":0\r\n")
-	commit := watchWireBulk(watchEpoch) + ":1\r\n:123\r\n_\r\n:1\r\n*0\r\n_\r\n_\r\n"
+	commit := watchWireBulk(watchEpoch) + ":1\r\n:123\r\n_\r\n:1\r\n*0\r\n" + watchWireBulk("\x00\xfe") + "_\r\n"
 	change := ">11\r\n" + watchWireBulk("change") + commit + "*0\r\n"
 	chunks := ">10\r\n" + watchWireBulk("chunks") + commit
 	messages := "*1\r\n*2\r\n" + watchWireBulk("inventory.changed") + watchWireBulk("\x00\xff")
@@ -42,6 +42,9 @@ func TestWatchMessagesWire(t *testing.T) {
 			want := "  message inventory.changed: x'00ff'\n"
 			if tc.json {
 				want = `"messages":[{"channel":"inventory.changed","message":"00ff"}]`
+				if tc.valid && !strings.Contains(stdout.String(), `"tag":"00fe","txn":null`) {
+					t.Fatal(stdout.String())
+				}
 			}
 			if tc.valid {
 				if !errors.Is(err, io.EOF) || strings.Count(stdout.String(), want) != 1 {

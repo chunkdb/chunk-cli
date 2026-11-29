@@ -136,8 +136,9 @@ Failed commands print `error: <CODE> <keys> <message>` to stderr.
 With `--json`, stderr contains `{error:{code,class,reason,keys,message}}`. The `reason` is null when absent. Local failures without a protocol code use `CLIENT_ERROR`.
 For block and chunk reads and chunk imports, the CLI reports a locally detected `SCHEMA_MISMATCH` with `reason=schema_mismatch`, the `table` name, `current` from DESCRIBE and `actual` from the reply or imported form.
 Unknown error codes are fatal; unknown keys remain diagnostic strings.
+`PERMISSION_DENIED` reports the required `right` and its `table` scope. An empty `table` means the check has no specific table scope.
 A connection lost after a statement was sent exits 5 and reports `CLIENT_ERROR` with class `unknown_outcome`, since the statement may have applied; inside a transaction only `COMMIT` does, because the server rolls back the statements before it.
-Classification depends only on the error code, never message text or keys.
+The error code determines the retry class. The code and `reason` identify [terminal replies](https://github.com/chunkdb/chunkdb/blob/main/docs/PROTOCOL.md#connection-closing-replies). The server discards any remaining pipelined requests after a terminal reply.
 
 | Exit | Class | Codes |
 | --- | --- | --- |
@@ -150,6 +151,7 @@ Classification depends only on the error code, never message text or keys.
 [Transaction files](TRANSACTIONS.md#transaction-files) retry known retryable errors; one-shot and interactive statements are not retried.
 Watches reconnect unless `--no-reconnect` is supplied; see [Connection](CONNECTION.md#watch-reconnection).
 The interactive shell prints recoverable statement errors and continues. If the connection becomes unusable, the shell prints the error once using that line's output mode and exits with its error status.
+A successful `KILL CONNECTION` that targets the shell's own connection prints `killed = true` and `reason = self_kill`, then exits successfully.
 A refused NULL export leaves an existing output file unchanged.
 
 ## Examples

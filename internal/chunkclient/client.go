@@ -45,6 +45,7 @@ type ServerInfo struct {
 	NotApplied       map[string]string
 	IdleTimeoutMS    uint64
 	Limits           map[string]uint64
+	Replication      *ReplicationInfo
 	Protocol         uint64
 	ServerVersion    string
 	MaxLineBytes     uint64
@@ -61,6 +62,12 @@ type ServerInfo struct {
 	LoginUser       string
 	LoginSalt       []byte
 	LoginIterations int
+}
+
+// ReplicationInfo describes the server's local role and access mode.
+type ReplicationInfo struct {
+	Role     string
+	ReadOnly bool
 }
 
 // Request is one statement and its parameter frames ($1 … $n). A nil
@@ -168,7 +175,7 @@ func (c *Client) Broken() error {
 	return c.broken
 }
 
-// RejectReply closes a framed response whose typed contents violate the protocol.
+// RejectReply closes a connection after a terminal or invalid response.
 func (c *Client) RejectReply(err error) {
 	if err == nil {
 		return
@@ -255,8 +262,8 @@ func (c *Client) helloStep(request Request, withUser bool) (Value, error) {
 		return replies[0].Value, nil
 	}
 	switch {
-	case serverErr.Code == "PROTOCOL" && strings.Contains(serverErr.Message, "HELLO 2"):
-		return Value{}, fmt.Errorf("the server speaks an older chunkdb protocol (%s); this chunk-cli needs protocol %d", serverErr.Message, ProtocolVersion)
+	case serverErr.Code == "PROTOCOL" && serverErr.Keys["reason"] == "":
+		return Value{}, fmt.Errorf("the server rejected HELLO without a protocol reason; this chunk-cli needs protocol %d: %w", ProtocolVersion, serverErr)
 	// A 1.x server does not know HELLO; one that requires a token answers
 	// AUTH_REQUIRED without a reason, which a protocol 3 server never
 	// answers to a login.
@@ -345,9 +352,9 @@ func (c *Client) Do(statement string, parameters ...[]byte) (Value, error) {
 }
 
 // Pipeline sends every request before reading the replies, which come back
-// in request order. A server error fails only its own request; an error
-// returned here (framing, transport, a reply that does not parse) leaves
-// the connection unusable.
+// in request order. Ordinary server errors fail only their own requests.
+// A terminal reply closes the connection. If more replies were expected,
+// Pipeline returns the terminal cause because the remaining commands did not run.
 func (c *Client) Pipeline(requests []Request) ([]Reply, error) {
 	for _, request := range requests {
 		if err := c.checkRequest(request); err != nil {
@@ -471,6 +478,9 @@ func (c *Client) roundTrip(requests []Request, mayApply bool) ([]Reply, error) {
 	}
 	replies, written, err := c.exchange(requests)
 	if err != nil {
+		if c.broken != nil {
+			return nil, err
+		}
 		err = connectionError("request", c.conn.RemoteAddr().String(), false, err)
 		c.broken = err
 		if written && mayApply && transportFailure(err) {
@@ -515,9 +525,13 @@ func (c *Client) exchange(requests []Request) ([]Reply, bool, error) {
 			continue
 		}
 		var serverErr *ServerError
+		var terminal error
 		switch {
 		case errors.As(err, &serverErr):
 			replies = append(replies, Reply{Err: serverErr})
+			if serverErr.ClosesConnection() {
+				terminal = serverErr
+			}
 		case err != nil:
 			if requests[len(replies)].ReplyLimits != nil {
 				_ = c.conn.Close()
@@ -525,6 +539,21 @@ func (c *Client) exchange(requests []Request) ([]Reply, bool, error) {
 			return nil, true, err
 		default:
 			replies = append(replies, Reply{Value: value, Deadline: deadline})
+			if value.Kind == KindMap {
+				reason, _ := value.Lookup("reason")
+				if reason.Kind == KindBulk && string(reason.Bulk) == "self_kill" {
+					killed, _ := value.Lookup("killed")
+					if killed.Kind == KindBool && killed.Bool && statementWord(requests[len(replies)-1].Statement) == "KILL" {
+						terminal = ErrSelfKilled
+					}
+				}
+			}
+		}
+		if terminal != nil {
+			c.RejectReply(terminal)
+			if len(replies) < len(requests) {
+				return nil, true, terminal
+			}
 		}
 	}
 	return replies, true, nil

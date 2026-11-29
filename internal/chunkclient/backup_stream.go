@@ -58,8 +58,7 @@ func (c *Client) ReceiveBackup(dst io.Writer) (info BackupStreamInfo, err error)
 	}
 	if strings.HasPrefix(line, "-ERR ") {
 		server := parseServerError(line[1:])
-		// The server closes after this refusal because another request was buffered.
-		if server.Code == "INVALID_ARGUMENT" && server.Keys["reason"] == "backup_stream_pipeline" {
+		if server.ClosesConnection() {
 			c.RejectReply(server)
 		}
 		return info, server

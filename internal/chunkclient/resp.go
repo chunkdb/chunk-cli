@@ -143,15 +143,7 @@ func (e *ServerError) CurrentVersion() (uint64, bool) {
 	if e.Code != "VERSION_MISMATCH" {
 		return 0, false
 	}
-	value, ok := e.Keys["current"]
-	if !ok {
-		value, ok = strings.CutPrefix(e.Message, "current=")
-	}
-	if !ok {
-		return 0, false
-	}
-	version, err := strconv.ParseUint(value, 10, 64)
-	return version, err == nil
+	return e.UintKey("current")
 }
 
 const (
