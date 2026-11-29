@@ -203,7 +203,9 @@ func printSchema(w io.Writer, schema *chunkclient.Schema) error {
 		if column.Required {
 			out.WriteString(" REQUIRED")
 		}
-		if column.Default.Kind != chunkclient.KindNull {
+		if column.HasCommitTimeDefault() {
+			out.WriteString(" DEFAULT COMMIT_TIME")
+		} else if column.Default.Kind != chunkclient.KindNull {
 			fmt.Fprintf(&out, " DEFAULT %s", formatValue(column.Default, &column.Type))
 		}
 		out.WriteByte('\n')
@@ -239,9 +241,9 @@ func printSchema(w io.Writer, schema *chunkclient.Schema) error {
 	return err
 }
 
-func validateColumnDefaults(statement string, columns []chunkclient.Column) error {
+func validateColumnDefaults(statement string, columns []chunkclient.Column, allowCommitTime bool) error {
 	for _, column := range columns {
-		if column.Default.Kind == chunkclient.KindNull {
+		if column.Default.Kind == chunkclient.KindNull || allowCommitTime && column.HasCommitTimeDefault() {
 			continue
 		}
 		if err := validateWatchValue(column.Default, column); err != nil {
@@ -267,10 +269,10 @@ func validateSchemaOutput(statement string, reply chunkclient.Value, schema *chu
 			chunkColumns = true
 		}
 	}
-	if err := validateColumnDefaults(statement, schema.Columns); err != nil {
+	if err := validateColumnDefaults(statement, schema.Columns, true); err != nil {
 		return err
 	}
-	return validateColumnDefaults(statement, schema.ChunkColumns)
+	return validateColumnDefaults(statement, schema.ChunkColumns, false)
 }
 
 func schemaJSON(reply chunkclient.Value, schema *chunkclient.Schema) orderedMap {
@@ -295,7 +297,11 @@ func schemaColumnsJSON(reply chunkclient.Value, columns []chunkclient.Column) []
 		record := jsonValue(reply.Items[i], nil).(orderedMap)
 		for j := range record {
 			if record[j].key == "default" {
-				record[j].value = jsonValue(column.Default, &column.Type)
+				if column.HasCommitTimeDefault() {
+					record[j].value = "COMMIT_TIME"
+				} else {
+					record[j].value = jsonValue(column.Default, &column.Type)
+				}
 			}
 		}
 		rows[i] = record

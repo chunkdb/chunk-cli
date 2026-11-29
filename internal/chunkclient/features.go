@@ -66,6 +66,33 @@ func ValidateStatus(reply Value) error {
 			}
 		}
 	}
+	if archive, found := reply.Lookup("archive"); found {
+		return validateArchiveStatus(archive)
+	}
+	return nil
+}
+
+func validateArchiveStatus(archive Value) error {
+	const statement = "SHOW STATUS archive"
+	if err := validateReplyFields(statement, archive,
+		replyField{"mode", KindBulk, false}, replyField{"last_seal_ms", replyUint, false},
+		replyField{"error", KindBulk, true}, replyField{"staged_bytes", replyUint, false},
+		replyField{"tables", KindArray, false},
+	); err != nil {
+		return err
+	}
+	mode, _ := archive.Lookup("mode")
+	if string(mode.Bulk) != "dir" && string(mode.Bulk) != "command" {
+		return fmt.Errorf("%s: invalid mode", statement)
+	}
+	tables, _ := archive.Lookup("tables")
+	for _, table := range tables.Items {
+		if err := validateReplyFields(statement, table,
+			replyField{"name", KindBulk, false}, replyField{"revision", replyUint, false},
+		); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -99,6 +126,13 @@ func ValidateTableStats(reply Value) error {
 		}
 		if _, err := value.Uint64(); err != nil {
 			return fmt.Errorf("SHOW TABLE STATS: invalid %s", key)
+		}
+	}
+	for _, key := range []string{"cache_bytes", "history_bytes", "open_transactions", "image_bytes", "wal_bytes", "archive_bytes", "index_bytes", "feed_bytes"} {
+		if value, found := reply.Lookup(key); found {
+			if _, err := value.Uint64(); err != nil {
+				return fmt.Errorf("SHOW TABLE STATS: invalid %s", key)
+			}
 		}
 	}
 	return nil
@@ -184,12 +218,38 @@ func ValidateSlots(reply Value) error {
 		if owner, found := slot.Lookup("owner"); found && owner.Kind != KindNull && owner.Kind != KindBulk {
 			return errors.New("SHOW SLOTS: invalid owner")
 		}
+		if partitions, found := slot.Lookup("partitions"); found {
+			if err := validateSlotPartitions(partitions); err != nil {
+				return err
+			}
+		}
 		filters, found := slot.Lookup("filters")
 		if !found {
 			continue
 		}
 		if err := validateSlotFilters("SHOW SLOTS", filters); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateSlotPartitions(partitions Value) error {
+	const statement = "SHOW SLOTS partitions"
+	if partitions.Kind != KindArray || len(partitions.Items) == 0 || len(partitions.Items) > 256 {
+		return fmt.Errorf("%s: invalid partition list", statement)
+	}
+	for i, partition := range partitions.Items {
+		if err := validateReplyFields(statement, partition,
+			replyField{"partition", replyUint, false}, replyField{"acked", replyUint, false},
+			replyField{"attached", KindBool, false}, replyField{"peer", KindBulk, true},
+			replyField{"last_ack_ms", replyUint, true},
+		); err != nil {
+			return err
+		}
+		id, _ := partition.Lookup("partition")
+		if n, _ := id.Uint64(); n != uint64(i) {
+			return fmt.Errorf("%s: invalid partition number", statement)
 		}
 	}
 	return nil

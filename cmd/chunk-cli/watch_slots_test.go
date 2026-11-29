@@ -163,6 +163,68 @@ func TestSlotWatchCancelBeforeWriteReturnsDoesNotAcknowledge(t *testing.T) {
 	waitSlotServer(t, done)
 }
 
+func TestPartitionedSlotWatchWire(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	watch, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--partition", "0,2"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":0\r\n")
+	uri, done := fakeWatchServer(t, "WATCH world SLOT 'consumer' PARTITION 0, 2", func(conn net.Conn, r *bufio.Reader) error {
+		if _, err := io.WriteString(conn, start+fixtureProgressWire(1)); err != nil {
+			return err
+		}
+		if err := expectSlotLine(r, "ACK 1"); err != nil {
+			return err
+		}
+		cancel()
+		if err := expectSlotLine(r, "UNWATCH"); err != nil {
+			return err
+		}
+		_, err := io.WriteString(conn, "+OK\r\n")
+		return err
+	})
+	var out bytes.Buffer
+	if err := runWatch(ctx, globalOptions{URI: uri, Timeout: time.Second}, watch, console{}, &out); err != nil {
+		t.Fatal(err)
+	}
+	waitSlotServer(t, done)
+	if !strings.Contains(out.String(), "progress "+watchEpoch+":1") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestWatchPartitionArguments(t *testing.T) {
+	for _, bad := range []string{"", "0,", "-1", "256", "0,00", "x"} {
+		if _, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--partition", bad}, false); err == nil {
+			t.Errorf("accepted partition %q", bad)
+		}
+	}
+	if _, err := parseWatchArgs([]string{"world", "--partition", "1"}, false); err == nil {
+		t.Fatal("accepted a partition without a slot")
+	}
+}
+
+func TestShowSlotPartitionsWire(t *testing.T) {
+	const null = "_\r\n"
+	const statement = "SHOW SLOTS ON world"
+	first := watchWireMap("partition", ":0\r\n", "acked", ":5\r\n", "attached", "#t\r\n",
+		"peer", watchWireBulk("127.0.0.1:1234"), "last_ack_ms", ":11\r\n")
+	slot := func(secondID string) string {
+		second := watchWireMap("partition", secondID, "acked", ":2\r\n", "attached", "#f\r\n", "peer", null, "last_ack_ms", null)
+		filters := watchWireMap("area", null, "columns", null, "column_ids", null, "no_before", "#f\r\n", "chunks", "#f\r\n", "areas", null)
+		return "*1\r\n" + watchWireMap("table", watchWireBulk("world"), "name", watchWireBulk("consumer"), "epoch", watchWireBulk(watchEpoch),
+			"acked", ":2\r\n", "revision", ":6\r\n", "lag_revisions", ":4\r\n", "retained_bytes", ":100\r\n",
+			"attached", "#t\r\n", "peer", watchWireBulk("127.0.0.1:1234"), "last_ack_ms", ":11\r\n", "lost", "#f\r\n",
+			"lost_reason", null, "filters", filters, "owner", null, "partitions", "*2\r\n"+first+second)
+	}
+	checkAdminReply(t, statement, slot(":1\r\n"),
+		"partition = 0, acked = 5, attached = true, peer = 127.0.0.1:1234, last_ack_ms = 11\n    2) partition = 1, acked = 2, attached = false, peer = NULL, last_ack_ms = NULL",
+		`"partitions":[{"partition":0,"acked":5,"attached":true,"peer":"127.0.0.1:1234","last_ack_ms":11},{"partition":1,"acked":2,"attached":false,"peer":null,"last_ack_ms":null}]`)
+	checkBadAdminReply(t, statement, slot(":0\r\n"), "invalid partition number")
+}
+
 func TestSlotWatchAcknowledgesAfterPrinting(t *testing.T) {
 	for _, json := range []bool{false, true} {
 		t.Run(fmt.Sprint(json), func(t *testing.T) {

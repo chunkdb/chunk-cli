@@ -87,7 +87,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		if err := runWatch(ctx, opts, watch, console{in: stdin, out: stderr}, stdout); err != nil {
-			return fail(err)
+			return printError(stderr, err, watch.json)
 		}
 		return 0
 	}
@@ -333,7 +333,7 @@ Data
   SHOW TABLE STATS
   SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH.
 Tables and migrations
-  CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES,
+  CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, CHECK TABLE, SWAP TABLES,
   SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE, MIGRATE, SHOW MIGRATIONS
   MIGRATE separates steps of one unit with semicolons.
   SHOW STATUS prints frozen when a fenced table's durable slot frontier stops.
@@ -344,12 +344,14 @@ Users
   CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS
   PASSWORD and ADD PASSWORD take a password and send its verifier.
 Feeds
-  CREATE SLOT (including several areas), DROP SLOT, SHOW SLOTS, APPLY $1
+  CREATE SLOT (including several areas and PARTITIONS), DROP SLOT, SHOW SLOTS, APPLY $1
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
+  Use watch <table> --replication for WATCH REPLICATION.
+  Use --slot <name> --partition <p[,p...]> to hold selected partitions.
   Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
   A slot watch sends ACK as it prints events. Ctrl-C sends UNWATCH.
 Server
-  PING, FLUSH WAL, SHOW METRICS, BACKUP TO, --out <file> BACKUP STREAM,
+  PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], --out <file> BACKUP STREAM,
   RESTORE TABLE, RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION
   HELLO and AUTH are handled when the CLI connects.
@@ -394,7 +396,9 @@ Options:
 
 Watch options:
   --catalog                 stream table, user and slot changes (WATCH CATALOG)
+  --replication             stream replication events (takes --after, --json, --no-reconnect)
   --slot <name>             durable consumer slot
+  --partition <p[,p...]>     hold selected partitions (requires --slot)
   --ack-every <n>           acknowledge every n printed eligible events (default 1)
   --area <cx0,cy0,cx1,cy1>   inclusive chunk rectangle; three-axis tables take
                             cx0,cy0,cz0,cx1,cy1,cz1

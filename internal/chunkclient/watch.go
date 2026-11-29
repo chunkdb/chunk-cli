@@ -82,7 +82,7 @@ func UnknownPush(value Value) bool {
 		return false
 	}
 	switch string(value.Items[0].Bulk) {
-	case "schema", "change", "chunks", "progress", "resync", "catalog":
+	case "schema", "change", "chunks", "progress", "resync", "catalog", "replication", "collect", "compact":
 		return false
 	default:
 		return true

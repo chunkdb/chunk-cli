@@ -86,7 +86,7 @@ func TestPrintCatalogEvent(t *testing.T) {
 		t.Fatalf("%q %v", out.String(), err)
 	}
 	out.Reset()
-	if err := printCatalogEvent(&out, watchPush("resync", null, null), false); err != nil || !strings.HasPrefix(out.String(), "resync "+watchEpoch+":9; the whole catalog follows") {
+	if err := printCatalogEvent(&out, watchPush("resync", null, null), false); err != nil || !strings.HasPrefix(out.String(), "resync "+watchEpoch+":9; rebuild your catalog from the next snapshot") {
 		t.Fatalf("%q %v", out.String(), err)
 	}
 	out.Reset()
@@ -114,6 +114,35 @@ func TestPrintCatalogEvent(t *testing.T) {
 		broken := watchPush("catalog", watchInt("125"), null, watchArray(event), null)
 		if err := printCatalogEvent(&out, broken, true); err == nil || out.Len() != 0 {
 			t.Fatalf("invalid catalog record accepted: %q %v", out.String(), err)
+		}
+	}
+}
+
+func TestCatalogInventoryFlagWire(t *testing.T) {
+	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":1\r\n")
+	event := func(rev, whole string) string {
+		return ">8\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) +
+			":" + rev + "\r\n:123\r\n_\r\n*0\r\n_\r\n" + whole
+	}
+	for _, json := range []bool{false, true} {
+		uri, done := fakeMigrationServer(t, []string{"WATCH CATALOG"},
+			[]string{start + event("1", "#t\r\n") + event("2", "#f\r\n") + event("3", ":1\r\n")})
+		args := []string{"--uri", uri, "watch", "--catalog"}
+		expected := []string{"catalog revision 1 time_ms 123 whole = true\n", "catalog revision 2 time_ms 123 whole = false\n"}
+		if json {
+			args = append(args, "--json")
+			expected = []string{`"whole":true}`, `"whole":false}`}
+		}
+		var out, failure bytes.Buffer
+		code := run(args, strings.NewReader(""), &out, &failure)
+		waitSlotServer(t, done)
+		if code != 1 || strings.Count(out.String(), "\n") != 3 || !strings.Contains(failure.String(), "invalid whole inventory flag") {
+			t.Fatal(code, out.String(), failure.String())
+		}
+		for _, want := range expected {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("missing %q in %q", want, out.String())
+			}
 		}
 	}
 }

@@ -32,7 +32,10 @@ func validateStatementReply(statement string, words []string, info statementInfo
 	case "CREATE", "ALTER", "DROP", "RECOVER", "SWAP", "ENABLE", "GRANT", "REVOKE", "FLUSH", "RELOAD", "UNWATCH":
 		return chunkclient.ValidateOK(verb, reply)
 	case "BACKUP":
-		return chunkclient.ValidateBackup(reply)
+		tokens := replyTokens(statement)
+		return chunkclient.ValidateBackup(reply, tokenIs(tokens, 3, "SKIP") && tokenIs(tokens, 4, "DAMAGED"))
+	case "CHECK":
+		return chunkclient.ValidateCheckTable(reply)
 	case "RESTORE":
 		return chunkclient.ValidateRestoreTable(reply)
 	case "MIGRATE":

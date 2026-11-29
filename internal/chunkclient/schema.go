@@ -133,6 +133,12 @@ type Column struct {
 	Default  Value
 }
 
+// HasCommitTimeDefault recognizes the server's dynamic default for a non-null u64.
+func (c Column) HasCommitTimeDefault() bool {
+	return c.Type.Kind == ColumnUnsigned && c.Type.Size == 64 && !c.Null &&
+		c.Default.Kind == KindBulk && string(c.Default.Bulk) == "COMMIT_TIME"
+}
+
 // Schema is the DESCRIBE reply of a table.
 type Schema struct {
 	Epoch         string

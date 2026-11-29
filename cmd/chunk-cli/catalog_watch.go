@@ -9,7 +9,7 @@ import (
 )
 
 // printCatalogEvent prints one push of WATCH CATALOG: a catalog event, a
-// progress event, or a resync that the whole catalog follows.
+// progress event, or a resync followed by a fresh snapshot.
 func printCatalogEvent(w io.Writer, push chunkclient.Value, json bool) error {
 	if chunkclient.UnknownPush(push) {
 		return nil
@@ -45,7 +45,7 @@ func printCatalogEvent(w io.Writer, push chunkclient.Value, json bool) error {
 	}
 	line := fmt.Sprintf("progress %s:%d\n", position.Epoch, position.Revision)
 	if kind == "resync" {
-		line = fmt.Sprintf("resync %s:%d; the whole catalog follows: start your catalog over from it\n", position.Epoch, position.Revision)
+		line = fmt.Sprintf("resync %s:%d; rebuild your catalog from the next snapshot\n", position.Epoch, position.Revision)
 	}
 	n, err := io.WriteString(w, line)
 	if err == nil && n != len(line) {

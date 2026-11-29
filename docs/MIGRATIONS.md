@@ -72,6 +72,7 @@ Supported steps are CREATE/ALTER/DROP TABLE, GRANT/REVOKE and CREATE/DROP SLOT.
 All steps in a multi-step unit have one table or grant target. CREATE TABLE can only be the first step, and DROP TABLE needs its own unit.
 Each step requires its statement's rights even when skipped.
 `migrations` lists one record per unit within your rights, including the full statement text, the recorded outcome `applied` and the ordered steps. `user` is `NULL` without `MANAGES USERS` when authentication is enabled.
+If the server cannot parse an older recorded statement, `steps` is null and only `ADMIN` on `*` can see the record. Create partitioned slots separately with CREATE SLOT.
 `steps` is `NULL` if the server cannot parse the recorded statement.
 
 ## If it fails

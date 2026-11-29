@@ -7,8 +7,9 @@ Global options precede the command or quoted statement.
 chunk-cli [options] <CQL statement>
 chunk-cli [options] shell
 chunk-cli [options] transaction <file>
-chunk-cli [options] watch [<table>] [--slot name] [--ack-every n] [--area cx0,cy0[,cz0],cx1,cy1[,cz1]] [--after epoch:revision]
+chunk-cli [options] watch [<table>] [--slot name] [--partition p[,p...]] [--ack-every n] [--area cx0,cy0[,cz0],cx1,cy1[,cz1]] [--after epoch:revision]
           [--area-input] [--columns a,b] [--no-before] [--chunks] [--takeover] [--ack-timeout-ms ms] [--no-reconnect] [--json]
+chunk-cli [options] watch [<table>] --replication [--after epoch:revision] [--no-reconnect] [--json]
 chunk-cli [options] watch --catalog [--after epoch:revision] [--no-reconnect] [--json]
 chunk-cli [options] backup --stream <file>
 chunk-cli [options] migrate <file>
@@ -109,7 +110,7 @@ Both clauses together produce version, schema version and values, regardless of 
 JSON uses `{version,values}`, `{schema_version,values}` or `{version,schema_version,values}` for blocks and `{schema_version,entries}` for areas.
 The CLI refuses to decode rows when returned schema metadata differs from its fetched schema.
 
-`SHOW TABLES` lists visible table names, including fenced tables. `SHOW USERS` lists users with their flags, verifier count, grants and server rights. `SHOW CONNECTIONS` lists connection IDs, users, peers, states, statements and copy progress. User, statement and progress can be null. `CANCEL` and `KILL CONNECTION` return the booleans `cancelled` and `killed`.
+`SHOW TABLES` lists visible table names, including fenced tables. `SHOW USERS` lists users with their flags, verifier count, grants and server rights. `SHOW CONNECTIONS` lists connection IDs, users, peers, states, statements and progress. User, statement and progress can be null. CHECK TABLE reports chunks through the file counters and keeps the byte counters at zero. `CANCEL` and `KILL CONNECTION` return the booleans `cancelled` and `killed`.
 `SHOW METRICS` prints Prometheus text or a single JSON string. `--out` saves the metrics text to a file.
 `SHOW MIGRATIONS` and `migrations` show the name, application time, applying user, full statement, outcome and ordered steps for each visible migration. The user is null for authenticated callers without `MANAGES USERS`.
 One migration can contain up to 64 semicolon-separated steps. Its history entry contains the whole unit. See [Migrations](MIGRATIONS.md).
@@ -119,12 +120,14 @@ One migration can contain up to 64 semicolon-separated steps. Its history entry 
 
 | Error | When | What to do |
 | --- | --- | --- |
-| `VERSION_MISMATCH` | A conditional write has an outdated version | Read the chunk again before retrying |
+| `VERSION_MISMATCH` | A conditional write has an outdated version | Read the chunk again before retrying. SWAP TABLES, RESTORE TABLE and ALTER TABLE RENAME TO can invalidate a version even if the statement fails. |
 | `SCHEMA_MISMATCH` | An imported chunk has an outdated schema | Export the chunk again |
 | NULL binary export | `--out` receives a NULL reply | Write data before exporting |
 | `AUTH_REQUIRED` | No login is supplied | Follow [Connection](CONNECTION.md) |
 | `DISK_FULL reason=min_free_disk` | Free bytes are below the server floor | Free space. The error reports `available` and `limit`. |
 | `DISK_FULL reason=max_disk_bytes` | A table reached its disk budget | Free space in the table or raise its limit. The error reports `table`, `used` and `limit`. |
+| `DISK_FULL reason=disk_full` | The filesystem ran out of space during a write | Free space before retrying. |
+| `OUTCOME_UNKNOWN stage=barrier_sync` | A durability sync failed | Recover the affected table or restart the server before retrying FLUSH WAL. Check what applied. |
 | `BUSY reason=input_budget` or `reason=reply_budget` | The server cannot admit the request or reply within its byte budget | Reduce load or request size. |
 | `BUSY reason=large_chunk_cache_full` | A new large-chunk cache container would exceed the shared pool | Reduce concurrent cache demand or increase the pool limit. |
 | `CONFLICT reason=history_limit` | Retained transaction states reached the table or server history limit | Rerun the whole transaction. |
@@ -310,11 +313,15 @@ Full chunk imports replace block data and chunk columns.
 For statement options, see [CQL reference](https://github.com/chunkdb/chunkdb/blob/main/docs/CQL.md).
 For connection state, see [Transactions](TRANSACTIONS.md).
 
+`DESCRIBE` shows a server-stamped default as `DEFAULT COMMIT_TIME` in text and `"default":"COMMIT_TIME"` in JSON. The default is available on non-null `u64` block columns. The table option `expire_column` names a `u64` block column whose expired blocks the server deletes. See [Commit time and expiry](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/TABLES.md#commit-time).
+
 `SHOW STATUS` reports the server `version`, `uptime_ms`, `read_only`, the directory's and each table's enabled features with raw unsigned `compat`, `ro_compat` and `incompat` masks, each table's `state` and `reason`, the `fenced` tables, and `activation_pending`.
 State `frozen` identifies a fenced table whose durable slot frontier stopped. The reason says what stopped it.
 It requires `MONITOR` or `ADMIN` on `*`.
+When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
 `ENABLE FEATURE '<name>'` explicitly enables a registered feature for the directory and its affected tables; it requires `ADMIN` on `*`, and activation can change which server versions can open the data.
 `SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
+The memory counters are `cache_bytes` for loaded chunks, `history_bytes` for retained transaction state and `feed_bytes` for live feed memory. `open_transactions` counts transactions using the table. The disk breakdown reports `image_bytes`, `wal_bytes`, `archive_bytes` for the table's feed files and `index_bytes` for its coordinate inventory.
 
 ## Statements
 
@@ -326,15 +333,17 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
 | PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
 | CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES, SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE | Statement |
+| CHECK TABLE | Statement. See [Check for damaged chunks](BACKUP.md#check-for-damaged-chunks). |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
 | BEGIN [READ ONLY], COMMIT, ROLLBACK | Shell lines. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
 | WATCH, ACK, UNWATCH | `watch <table>` starts the stream, sends ACK for a slot and sends UNWATCH on Ctrl-C. See [Feed](FEED.md). |
 | WATCH AREA | `watch <table> --area-input` reads replacement statements from stdin. See [Feed](FEED.md#replace-the-watched-areas). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
-| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses. |
+| WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
+| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses and an optional PARTITIONS count. |
 | APPLY | `chunk-cli --in push.resp 'APPLY $1'` |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |
-| PING, FLUSH WAL, SHOW METRICS, BACKUP TO, RESTORE TABLE, RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement; Ctrl-C sends CANCEL for a running one-shot statement; see [Backup](BACKUP.md) |
+| PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], RESTORE TABLE, RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement. Ctrl-C sends CANCEL for a running one-shot statement. See [Backup](BACKUP.md). |
 | BACKUP STREAM | `backup --stream <file>`, or `--out <file> BACKUP STREAM` in the shell. See [Backup](BACKUP.md#save-a-remote-backup). |
 | HELLO, AUTH | Sent during connection setup using the connection and login options. See [Connection](CONNECTION.md). |
 

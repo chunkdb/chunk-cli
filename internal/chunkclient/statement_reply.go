@@ -182,7 +182,7 @@ func ParseConnectionControl(statement, key string, reply Value) (bool, error) {
 	return value.Bool, nil
 }
 
-func ValidateBackup(reply Value) error {
+func ValidateBackup(reply Value, skipDamaged bool) error {
 	const statement = "BACKUP TO"
 	if err := validateReplyFields(statement, reply,
 		replyField{"tables", replyUint, false}, replyField{"files", replyUint, false},
@@ -202,6 +202,52 @@ func ValidateBackup(reply Value) error {
 			replyField{"revision", replyUint, false},
 		); err != nil {
 			return err
+		}
+	}
+	if _, present := reply.Lookup("skipped"); present || skipDamaged {
+		return validateDamageList(statement, reply, "skipped", true)
+	}
+	return nil
+}
+
+func ValidateCheckTable(reply Value) error {
+	const statement = "CHECK TABLE"
+	if err := validateReplyFields(statement, reply, replyField{"chunks", replyUint, false}); err != nil {
+		return err
+	}
+	if err := validateDamageList(statement, reply, "damaged", false); err != nil {
+		return err
+	}
+	chunks, _ := reply.Lookup("chunks")
+	count, _ := chunks.Uint64()
+	damaged, _ := reply.Lookup("damaged")
+	if uint64(len(damaged.Items)) > count {
+		return fmt.Errorf("%s: more damaged chunks than checked chunks", statement)
+	}
+	return nil
+}
+
+func validateDamageList(statement string, reply Value, key string, hasTable bool) error {
+	if err := validateReplyFields(statement, reply, replyField{key, KindArray, false}); err != nil {
+		return err
+	}
+	damage, _ := reply.Lookup(key)
+	fields := []replyField{{"chunk", KindArray, false}, {"file", KindBulk, false}, {"code", KindBulk, false}, {"detail", KindBulk, false}}
+	if hasTable {
+		fields = append(fields, replyField{"table", KindBulk, false})
+	}
+	for _, entry := range damage.Items {
+		if err := validateReplyFields(statement, entry, fields...); err != nil {
+			return err
+		}
+		chunk, _ := entry.Lookup("chunk")
+		if len(chunk.Items) != 2 && len(chunk.Items) != 3 {
+			return fmt.Errorf("%s: invalid chunk dimensions in %s", statement, key)
+		}
+		for _, coord := range chunk.Items {
+			if _, err := coord.Int64(); err != nil {
+				return fmt.Errorf("%s: invalid chunk coordinate in %s: %w", statement, key, err)
+			}
 		}
 	}
 	return nil
@@ -243,6 +289,29 @@ func ValidateMigrations(reply Value) error {
 			replyField{"user", KindBulk, true}, replyField{"statement", KindBulk, false},
 		); err != nil {
 			return err
+		}
+		_, hasOutcome := record.Lookup("outcome")
+		_, hasSteps := record.Lookup("steps")
+		if !hasOutcome && !hasSteps {
+			continue // Older servers returned just the original four fields.
+		}
+		if err := validateReplyFields(statement, record,
+			replyField{"outcome", KindBulk, false}, replyField{"steps", KindArray, true},
+		); err != nil {
+			return err
+		}
+		outcome, _ := record.Lookup("outcome")
+		if string(outcome.Bulk) != "applied" {
+			return fmt.Errorf("%s: invalid outcome", statement)
+		}
+		steps, _ := record.Lookup("steps")
+		if steps.Kind == KindArray && (len(steps.Items) == 0 || len(steps.Items) > 64) {
+			return fmt.Errorf("%s: invalid step count", statement)
+		}
+		for _, step := range steps.Items {
+			if step.Kind != KindBulk {
+				return fmt.Errorf("%s: invalid step text", statement)
+			}
 		}
 	}
 	return nil
