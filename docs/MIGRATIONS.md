@@ -1,7 +1,7 @@
 # Apply named schema changes
 
 A migration is a named unit of one or more schema or rights changes that the server applies once.
-Use the connection variables from the [README](../README.md) and an unused `inventory` table name.
+Set the variables in [Connection](CONNECTION.md) and use an unused `inventory` table name.
 
 1. Give each unit a name. Separate statements in a multi-step unit with semicolons.
 
@@ -39,8 +39,20 @@ chunk-cli --uri "$CHUNKDB_URI" migrations
 ```
 
 ```output
-1) name = create_inventory, applied_ms = <time-ms>, user = admin, statement = CREATE TABLE inventory (id u16, name text(32) NULL) CHUNK 2 x 2
-2) name = add_stock, applied_ms = <time-ms>, user = admin, statement = ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0; ALTER TABLE inventory ADD COLUMN warehouse text(16) NULL
+1)
+  name = create_inventory
+  applied_ms = <time-ms>
+  user = admin
+  statement = CREATE TABLE inventory (id u16, name text(32) NULL) CHUNK 2 x 2
+  outcome = applied
+  steps = [CREATE TABLE inventory (id u16, name text(32) NULL) CHUNK 2 x 2]
+2)
+  name = add_stock
+  applied_ms = <time-ms>
+  user = admin
+  statement = ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0; ALTER TABLE inventory ADD COLUMN warehouse text(16) NULL
+  outcome = applied
+  steps = [ALTER TABLE inventory ADD COLUMN stock u16 DEFAULT 0, ALTER TABLE inventory ADD COLUMN warehouse text(16) NULL]
 ```
 
 `<time-ms>` replaces generated timestamps in checked output.
@@ -59,7 +71,8 @@ Add a new named unit for later changes.
 Supported steps are CREATE/ALTER/DROP TABLE, GRANT/REVOKE and CREATE/DROP SLOT.
 All steps in a multi-step unit have one table or grant target. CREATE TABLE can only be the first step, and DROP TABLE needs its own unit.
 Each step requires its statement's rights even when skipped.
-`migrations` lists one record per unit within your rights, including its full statement text. `user` is `NULL` without `MANAGES USERS`.
+`migrations` lists one record per unit within your rights, including the full statement text, the recorded outcome `applied` and the ordered steps. `user` is `NULL` without `MANAGES USERS` when authentication is enabled.
+`steps` is `NULL` if the server cannot parse the recorded statement.
 
 ## If it fails
 

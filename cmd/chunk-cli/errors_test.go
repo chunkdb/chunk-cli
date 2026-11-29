@@ -1,0 +1,38 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestBudgetErrorWire(t *testing.T) {
+	for _, tc := range []struct {
+		wire, want, class string
+		code              int
+	}{
+		{"DISK_FULL reason=min_free_disk available=4 limit=9007199254740992", `"available":4,"limit":"9007199254740992"`, "backoff", 4},
+		{"DISK_FULL reason=max_disk_bytes table=world used=5 limit=4", `"limit":4,"reason":"max_disk_bytes","table":"world","used":5`, "backoff", 4},
+		{"DISK_FULL reason=disk_full", `"reason":"disk_full"`, "backoff", 4},
+		{"BUSY reason=reply_budget", `"reason":"reply_budget"`, "backoff", 4},
+		{"BUSY reason=input_budget", `"reason":"input_budget"`, "backoff", 4},
+		{"BUSY reason=large_chunk_cache_full", `"reason":"large_chunk_cache_full"`, "backoff", 4},
+		{"CONFLICT reason=history_limit", `"reason":"history_limit"`, "rerun", 3},
+	} {
+		for _, json := range []bool{false, true} {
+			uri, done := fakeMigrationServer(t, []string{"SET BLOCK 0 0 IN world n = 1"}, []string{"-ERR " + tc.wire + " refused\r\n"})
+			args := []string{"--uri", uri}
+			if json {
+				args = append(args, "--json")
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(append(args, "SET BLOCK 0 0 IN world n = 1"), strings.NewReader(""), &stdout, &stderr)
+			waitSlotServer(t, done)
+			if code != tc.code || stdout.Len() != 0 || json && (!strings.Contains(stderr.String(), tc.want) ||
+				!strings.Contains(stderr.String(), `"class":"`+tc.class+`"`)) || !json && (!strings.HasSuffix(stderr.String(), " refused\n") ||
+				!strings.Contains(stderr.String(), "reason=")) {
+				t.Fatal(code, stdout.String(), stderr.String())
+			}
+		}
+	}
+}

@@ -1,9 +1,11 @@
-# Watch changes with a durable slot
+# Watch changes
 
 A watch streams committed block changes; `watch --catalog` streams [catalog changes](#watch-the-catalog).
 A durable slot retains changes until your consumer acknowledges them.
 A revision orders commits within a table, and an epoch identifies that table's lifetime.
-Use the connection variables from the [README](../README.md) and unused `world` and `consumer` names.
+Set the variables in [Connection](CONNECTION.md) and use unused `world` and `consumer` names.
+
+## Watch changes with a durable slot
 
 1. Create the table, write a block and create a slot.
 
@@ -82,6 +84,32 @@ chunk-cli --uri "$CHUNKDB_URI" "DROP SLOT 'consumer' ON world"
     1) partition = 0, acked = 2, attached = false, peer = NULL, last_ack_ms = NULL
 OK
 ```
+
+## Watch without a slot
+
+After the durable slot example, start a watch on the same table. Wait for the `start` line before writing in another terminal with the same connection variables.
+
+```sh docs-check-watch
+chunk-cli --uri "$CHUNKDB_URI" watch world
+```
+
+```output
+start <epoch>:2
+change revision 3 time_ms <time-ms> user admin
+  block 1 1: {kind = 6} -> {kind = 3}
+```
+
+In the other terminal, write the change shown above.
+
+```sh docs-check-shell
+chunk-cli --uri "$CHUNKDB_URI" "SET BLOCK 1 1 IN world kind = 3"
+```
+
+```output
+3
+```
+
+After the change prints, press Ctrl-C to stop the watch. The [world example script](../examples/world.sh) applies a migration, fills a chunk, and watches an update.
 
 ## Options
 

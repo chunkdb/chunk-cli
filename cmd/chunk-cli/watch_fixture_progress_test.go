@@ -18,7 +18,7 @@ func fixtureProgressWire(revision uint64) string {
 }
 
 // Exercise the actual decoder, formatter, subprocess cancellation and docs
-// drain against the unchanged marked FEED fence. ACK is the explicit signal
+// drain against the marked slot example in FEED.md. ACK is the explicit signal
 // that the final progress was completely printed before cancellation.
 func TestDocWatchInterleavedProgress(t *testing.T) {
 	source, err := os.ReadFile("../../docs/FEED.md")
@@ -29,12 +29,20 @@ func TestDocWatchInterleavedProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var expected string
+	var slotExample *docExample
 	for _, example := range examples {
-		if example.kind == "sh docs-check-watch" {
-			expected = example.expected
+		if example.kind != "sh docs-check-watch" || !strings.Contains(" "+example.input+" ", " --slot consumer ") {
+			continue
 		}
+		if slotExample != nil {
+			t.Fatal("multiple marked WATCH examples for slot consumer")
+		}
+		slotExample = &example
 	}
+	if slotExample == nil {
+		t.Fatal("missing marked WATCH example for slot consumer")
+	}
+	expected := slotExample.expected
 	revision, version, err := fixtureDocMutation(expected)
 	if err != nil {
 		t.Fatal(err)

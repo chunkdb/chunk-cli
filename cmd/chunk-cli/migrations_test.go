@@ -177,15 +177,21 @@ func TestMigratePreservesServerError(t *testing.T) {
 }
 
 func TestMigrationsFakeServer(t *testing.T) {
-	record := watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", watchWireBulk(""), "statement", watchWireBulk("DROP TABLE w"))
+	const statement = "DROP TABLE w"
+	record := func(timestamp, user string) string {
+		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", timestamp, "user", user,
+			"statement", watchWireBulk(statement), "outcome", watchWireBulk("applied"), "steps", "*1\r\n"+watchWireBulk(statement))
+	}
+	const recordPrefix = "1)\n  name = a\n  applied_ms = 123\n  user = "
+	const recordSuffix = "\n  statement = " + statement + "\n  outcome = applied\n  steps = [" + statement + "]\n"
 	for _, tc := range []struct{ reply, want, failure string }{
 		{"*0\r\n", "(empty)\n", ""},
-		{"*1\r\n" + record, "name = a, applied_ms = 123, user = , statement = DROP TABLE w", ""},
-		{"*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", "_\r\n", "statement", watchWireBulk("DROP TABLE w")), "name = a, applied_ms = 123, user = NULL, statement = DROP TABLE w", ""},
+		{record(":123\r\n", watchWireBulk("")), recordPrefix + recordSuffix, ""},
+		{record(":123\r\n", "_\r\n"), recordPrefix + "NULL" + recordSuffix, ""},
 		{"+OK\r\n", "", "expected an array"},
 		{"*1\r\n+OK\r\n", "", "expected a record map"},
 		{"*1\r\n%0\r\n", "", "invalid or missing name"},
-		{"*1\r\n" + watchWireMap("name", watchWireBulk("a"), "user", watchWireBulk(""), "statement", watchWireBulk("DROP TABLE w"), "applied_ms", watchWireBulk("123")), "", "invalid or missing applied_ms"},
+		{record(watchWireBulk("123"), watchWireBulk("")), "", "invalid or missing applied_ms"},
 	} {
 		uri, done := fakeMigrationServer(t, []string{"SHOW MIGRATIONS"}, []string{tc.reply})
 		var out, failure bytes.Buffer
@@ -194,7 +200,7 @@ func TestMigrationsFakeServer(t *testing.T) {
 		if tc.failure != "" {
 			wantCode = 1
 		}
-		if code != wantCode || !strings.Contains(out.String(), tc.want) || !strings.Contains(failure.String(), tc.failure) {
+		if code != wantCode || out.String() != tc.want || !strings.Contains(failure.String(), tc.failure) {
 			t.Fatalf("got %d, %q, %q", code, out.String(), failure.String())
 		}
 		waitSlotServer(t, done)

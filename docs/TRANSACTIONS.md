@@ -2,7 +2,7 @@
 
 Use the shell to publish several changes in one transaction.
 A transaction reads a snapshot and publishes its writes together on one connection and one table.
-Use the connection variables from the [README](../README.md) and an unused `world` name.
+Set the variables in [Connection](CONNECTION.md) and use an unused `world` name.
 
 1. Create a table.
 

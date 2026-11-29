@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -30,8 +31,13 @@ func TestStatementReplyWire(t *testing.T) {
 			"requires_channel_binding", "#t\r\n", "verifiers", ":2\r\n", "grants", grants,
 			"server_rights", "*1\r\n"+watchWireBulk("MONITOR"))
 	}
+	const firstStep = "ALTER TABLE w ADD COLUMN a u8"
+	const secondStep = "ALTER TABLE w ADD COLUMN b u8"
+	const migrationStatement = firstStep + "; " + secondStep
 	migration := func(user string) string {
-		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", user, "statement", watchWireBulk("ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8"))
+		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", user,
+			"statement", watchWireBulk(migrationStatement), "outcome", watchWireBulk("applied"),
+			"steps", "*2\r\n"+watchWireBulk(firstStep)+watchWireBulk(secondStep))
 	}
 	scan := func(row, cursor string) string {
 		return watchWireMap("chunks", "*1\r\n"+row, "more", "#t\r\n", "after", cursor,
@@ -51,8 +57,10 @@ func TestStatementReplyWire(t *testing.T) {
 		{"CANCEL 0", watchWireMap("cancelled", "#f\r\n"), "cancelled = false\n", "{\"cancelled\":false}\n", watchWireMap("cancelled", ":0\r\n"), "invalid or missing cancelled"},
 		{"KILL CONNECTION 0", watchWireMap("killed", "#f\r\n"), "killed = false\n", "{\"killed\":false}\n", watchWireMap("killed", "#f\r\n", "killed", "#t\r\n"), "duplicate killed"},
 		{"MIGRATE 'a' DROP TABLE w", "+skipped\r\n", "skipped\n", "\"skipped\"\n", "+OK\r\n", "expected applied or skipped"},
-		{"SHOW MIGRATIONS", migration(null), "1) name = a, applied_ms = 123, user = NULL, statement = ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8\n",
-			`[{"name":"a","applied_ms":123,"user":null,"statement":"ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8"}]` + "\n", migration(":0\r\n"), "invalid or missing user"},
+		{"SHOW MIGRATIONS", migration(null),
+			"1)\n  name = a\n  applied_ms = 123\n  user = NULL\n  statement = " + migrationStatement + "\n  outcome = applied\n  steps = [" + firstStep + ", " + secondStep + "]\n",
+			`[{"name":"a","applied_ms":123,"user":null,"statement":"` + migrationStatement + `","outcome":"applied","steps":["` + firstStep + `","` + secondStep + `"]}]` + "\n",
+			migration(":0\r\n"), "invalid or missing user"},
 		{"SHOW CONNECTIONS", connection(progress), "1)\n  id = 9007199254740992\n  user = NULL\n  peer = peer\n  state = running\n  statement = RESTORE TABLE\n  progress:\n    files_done = 1\n    files_total = 2\n    bytes_done = 3\n    bytes_total = 4\n",
 			`[{"id":"9007199254740992","user":null,"peer":"peer","state":"running","statement":"RESTORE TABLE","progress":{"files_done":1,"files_total":2,"bytes_done":3,"bytes_total":4}}]` + "\n",
 			connection(watchWireMap("files_done", ":1\r\n")), "invalid or missing files_total"},
@@ -170,5 +178,78 @@ func TestColumnDefaultAcceptsRoundTripFloat32(t *testing.T) {
 	column.Default.Text = "1e39"
 	if err := validateColumnDefaults("DESCRIBE", []chunkclient.Column{column}); err == nil {
 		t.Fatal("accepted finite f32 overflow")
+	}
+}
+
+func TestApplyReplyWire(t *testing.T) {
+	const payload = ">3\r\n$8\r\nprogress\r\n$32\r\n" + watchEpoch + "\r\n:8\r\n"
+	file := migrationFile(t, payload)
+	for _, tc := range []struct {
+		reply, want string
+		json        bool
+	}{
+		{"+applied\r\n", "applied\n", false},
+		{"+skipped\r\n", "\"skipped\"\n", true},
+		{"+OK\r\n", "", true},
+	} {
+		// Each bulk body is the original push, including its final CRLF.
+		lines := strings.Split(payload, "\r\n")
+		commands := append([]string{"APPLY $1", fmt.Sprintf("$%d", len(payload))}, lines...)
+		replies := make([]string, len(commands))
+		replies[len(replies)-1] = tc.reply
+		uri, done := fakeMigrationServer(t, commands, replies)
+		args := []string{"--uri", uri, "--in", file}
+		if tc.json {
+			args = append(args, "--json")
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "APPLY $1"), strings.NewReader(""), &stdout, &stderr)
+		waitSlotServer(t, done)
+		if stdout.String() != tc.want || tc.want != "" && (code != 0 || stderr.Len() != 0) ||
+			tc.want == "" && (code != 1 || !strings.Contains(stderr.String(), "APPLY: expected applied or skipped")) {
+			t.Fatal(code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestFrozenStatusWire(t *testing.T) {
+	flags := []string{"enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n"}
+	reason := "its slots' durable frontier stopped because storage failed"
+	table := watchWireMap(append([]string{"name", watchWireBulk("world"), "state", watchWireBulk("frozen"), "reason", watchWireBulk(reason)}, flags...)...)
+	wire := watchWireMap("directory", watchWireMap(flags...), "tables", "*1\r\n"+table, "activation_pending", "#f\r\n")
+	for _, json := range []bool{false, true} {
+		uri, done := fakeMigrationServer(t, []string{"SHOW STATUS"}, []string{wire})
+		args := []string{"--uri", uri}
+		want := "state = frozen\n    reason = " + reason
+		if json {
+			args = append(args, "--json")
+			want = `"state":"frozen","reason":"` + reason + `"`
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "SHOW STATUS"), strings.NewReader(""), &stdout, &stderr)
+		waitSlotServer(t, done)
+		if code != 0 || !strings.Contains(stdout.String(), want) || stderr.Len() != 0 {
+			t.Fatal(code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestPublishReplyForms(t *testing.T) {
+	for _, statement := range []string{
+		"SET BLOCK 0 0 IN world n = 1 RETURNING NEW n PUBLISH 'events' $1",
+		"DELETE BLOCK 0 0 FROM world RETURNING OLD n PUBLISH 'events' x'00'",
+	} {
+		info := classify(statement)
+		if info.kind != statementReturning || strings.Join(info.columns, ",") != "n" {
+			t.Fatal(statement, info)
+		}
+	}
+	for _, statement := range []string{
+		"SET CHUNK -1 0 IN world COLUMNS n $1 IF ABSENT PUBLISH 'events' $2",
+		"SET CHUNK -1 0 IN world COLUMNS n $1PUBLISH'events'$2",
+	} {
+		if shape, ok := rawChunkShapeOf(statement); !ok || shape.table != "world" || strings.Join(shape.columns, ",") != "n" {
+			t.Fatal(statement, shape, ok)
+		}
 	}
 }
