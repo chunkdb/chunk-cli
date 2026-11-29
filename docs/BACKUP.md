@@ -47,6 +47,32 @@ The CLI writes a private temporary file beside the destination. It checks the fi
 The command prints the file path and byte count. With `--json` it prints `{file,bytes,tables,files}`. In the shell use `--out <file> BACKUP STREAM`.
 Use the file as input to the offline `chunkdb_restore` tool.
 
+## Check for damaged chunks
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --json "CHECK TABLE world AREA -1 0 TO 1 2"
+```
+
+`CHECK TABLE` checks the image and WAL of each selected chunk with files, while the table serves. Use `CHUNK cx cy` for one chunk, `AREA AROUND cx cy RADIUS r` for a radius, or omit the selector for the whole table. Use three coordinates per point on a three-dimensional table. The statement needs ADMIN on the table or MONITOR and a read-write server.
+
+The reply gives the checked count in `chunks` and lists each finding in `damaged` with its `chunk` coordinates, `file` relative to the table, diagnostic `code` and `detail`. An empty list means the check found no damage in the selection. From another connection, `SHOW CONNECTIONS` reports progress in `files_done` and `files_total` as chunk counts. Ctrl-C requests cancellation.
+
+To take a server-side backup that omits damaged chunks, use an unused destination and opt in to skipping.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --json "BACKUP TO 'salvage' SKIP DAMAGED"
+```
+
+The `skipped` list reports the same damage fields plus each chunk's `table`. If it contains entries, those chunks will be absent from a restore of this backup. Use the server's [backup and restore guide](https://github.com/chunkdb/chunkdb/blob/main/docs/BACKUP.md) for offline tools.
+
+## Monitor WAL archiving
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --json "SHOW STATUS"
+```
+
+When the server runs with `--archive-dir` or `--archive-command`, the `archive` map reports the destination mode, the last published seal's time (`last_seal_ms`, zero before the first seal) and the table revisions at that seal. Check `error` for the last pass's failure and `staged_bytes` for data still waiting to ship. See the server's [backup and archive options](https://github.com/chunkdb/chunkdb/blob/main/docs/BACKUP.md).
+
 ## If it fails
 
 - **Destination refused:** use a relative name under the server's backup directory, outside its live data directory.

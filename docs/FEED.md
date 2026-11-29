@@ -154,6 +154,18 @@ Schema, resync, catalog and unknown events are not ACK-eligible.
 Unknown push kinds are fully decoded and ignored without consuming an ordinary reply.
 Resync includes nullable `parent_epoch` and `fork_revision` for lineage checks.
 
+## Share a slot among consumers
+
+Pick a partition count when you create the slot, then assign disjoint sets of partitions to watches.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "CREATE SLOT 'workers' ON world PARTITIONS 4"
+chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --partition 0,1
+chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --partition 2,3
+```
+
+Run the two watches in separate terminals. Each watch acknowledges all the partitions it holds after printing eligible events. If you omit `--partition`, the watch holds every partition. A commit that touches several partitions can reach multiple watches at the same revision with different chunks. Use `SHOW SLOTS ON world` to see each partition's acknowledgement, attachment, peer and time since its last ACK. The slot retains history from the lowest acknowledgement, so a partition left behind can cause the entire slot to be lost.
+
 ## Replace the watched areas
 
 Start an ordinary table watch with `--area-input` to send WATCH AREA controls on the same connection. Type or pipe one control per line. End of input leaves the watch running.
@@ -181,6 +193,17 @@ Use `--in 2=message.bin` and `PUBLISH 'world.updated' $2` when a binary SET CHUN
 The write returns its usual reply. A change or chunks event with a message prints a `message <channel>: x'hex'` line. JSON adds `messages` with `{channel,message}` objects and hex-encoded payloads.
 For area watches, the server drops the message if the commit has no data in the watched areas.
 
+## Watch replication
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" watch world --replication --json
+```
+
+This watches one table using `REPLICATION` on `*`. Use `--after <epoch:revision>` to resume from a retained position. The stream includes `replication` commits with row or chunk-form data, `schema` changes with checks and ordered steps, and `collect`, `compact` and `progress` events. Rows keep their server parameter encoding. Text prints parameter bytes and chunk forms as hex literals. JSON prints them as hex strings and keeps null values, signed coordinates and exact revisions.
+
+On `resync`, the command prints the event and exits with status 1. Start from a new copy of the table. The JSON output is for inspection or processing. `APPLY $1` expects a raw RESP3 replication or progress push.
+See the server's [WATCH REPLICATION reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#watch-replication) for the fields and how to capture around a backup cut.
+
 ## Watch the catalog
 
 `watch --catalog` streams changes to tables, users and slots with WATCH CATALOG.
@@ -192,19 +215,22 @@ chunk-cli --uri "$CHUNKDB_URI" watch --catalog
 
 ```text
 start <epoch>:<revision>
-catalog revision <revision> time_ms <time-ms>
+catalog revision <revision> time_ms <time-ms> whole = true
   create table world
   create user admin
   create slot consumer on world
-catalog revision <revision> time_ms <time-ms> user admin
+catalog revision <revision> time_ms <time-ms> whole = false user admin
   drop slot consumer on world
 ```
 
-Without `--after`, the first event holds the whole catalog. Start your copy from it.
+Without `--after`, the first event is a snapshot of the visible catalog. Start your copy from it.
 Each later event prints one `action kind name` line per change, with `on <table>` for a slot, and names the user whose statement made it.
 `--json` prints each event with the `data` of each change: the DESCRIBE map of a table, the SHOW USERS map of a user, and a slot's filters and owner.
-A `resync` line means the watch fell behind; the whole catalog follows it, so start your copy over from it.
+`whole` is true when a snapshot contains every table identity. An incremental event or an incomplete snapshot carries false. The field appears in text and JSON when the server sends it.
+An authorized catalog watch can also see user records change when a DROP TABLE removes grants or a RENAME TO moves them.
+A `resync` line means the server could not continue from the last position. Rebuild your copy from the next snapshot.
 Pass `--after <epoch:revision>` to resume from a retained catalog event or progress position. Reconnects resume from the last printed event or progress, and request the full catalog if interrupted between resync and its snapshot.
+With `catalog_revision` enabled, an exact current position can resume after a restart. Otherwise the server requests a rebuild and sends a fresh snapshot.
 See the server's [WATCH CATALOG](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#watch-catalog) reference for the event rules.
 
 ## If it fails

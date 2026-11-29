@@ -7,6 +7,9 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Changed
+- Stream single-table replication events with `watch --replication`, preserving exact row bytes and chunk forms as hex. Report whether a catalog snapshot includes every table identity. Part of chunkdb/chunkdb#151.
+- Select durable slot partitions with `watch --partition` and validate per-partition acknowledgement details in `SHOW SLOTS`. Part of chunkdb/chunkdb#151.
+- Validate WAL archive status, table byte counters, migration unit history and damage reports from `CHECK TABLE` and `BACKUP TO ... SKIP DAMAGED`. Print `DEFAULT COMMIT_TIME` in table descriptions and accept it in watch schemas. Part of chunkdb/chunkdb#151.
 - Print typed GET BLOCKS and GET AREA WHERE replies, including paged block selections. Validate AGGREGATE BLOCKS and filtered SCAN CHUNKS BLOCKS replies. Part of chunkdb/chunkdb#151.
 - Resume catalog watches with `--after` and replace an ordinary watch's areas with `--area-input`. Print messages published by writes in change and chunks events. Part of chunkdb/chunkdb#151.
 - Send named multi-step migration units and show their full statement in the ledger. Validate `applied` and `skipped` replies to APPLY. Part of chunkdb/chunkdb#151.

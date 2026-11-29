@@ -172,11 +172,11 @@ func TestColumnDefaultAcceptsRoundTripFloat32(t *testing.T) {
 		Type:    chunkclient.ColumnType{Kind: chunkclient.ColumnFloat32},
 		Default: chunkclient.Value{Kind: chunkclient.KindDouble, Text: "3.4028235e+38"},
 	}
-	if err := validateColumnDefaults("DESCRIBE", []chunkclient.Column{column}); err != nil {
+	if err := validateColumnDefaults("DESCRIBE", []chunkclient.Column{column}, true); err != nil {
 		t.Fatal(err)
 	}
 	column.Default.Text = "1e39"
-	if err := validateColumnDefaults("DESCRIBE", []chunkclient.Column{column}); err == nil {
+	if err := validateColumnDefaults("DESCRIBE", []chunkclient.Column{column}, true); err == nil {
 		t.Fatal("accepted finite f32 overflow")
 	}
 }

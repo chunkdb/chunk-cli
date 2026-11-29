@@ -39,6 +39,7 @@ type watchOptions struct {
 	initialArea string
 	areaInput   bool
 	areas       *watchAreaInput
+	replication bool
 	// catalog streams WATCH CATALOG instead of a table.
 	catalog      bool
 	catalogAfter watchPosition
@@ -124,12 +125,15 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	var areas areaFlags
 	var after string
 	var columns string
+	var partitions string
 	var noBefore, chunks, takeover bool
 	var ackTimeout uint64
 	fs.Var(&areas, "area", "inclusive chunk rectangle; repeat for several")
 	fs.BoolVar(&opts.areaInput, "area-input", false, "read WATCH AREA lines from stdin")
 	fs.StringVar(&after, "after", "", "epoch:revision")
 	fs.StringVar(&opts.slot, "slot", "", "durable slot name")
+	fs.StringVar(&partitions, "partition", "", "comma-separated slot partition numbers")
+	fs.BoolVar(&opts.replication, "replication", false, "stream single-table replication events")
 	fs.StringVar(&columns, "columns", "", "comma-separated projected column names")
 	fs.BoolVar(&noBefore, "no-before", false, "omit before rows")
 	fs.BoolVar(&chunks, "chunks", false, "stream committed chunk forms")
@@ -144,7 +148,7 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	var emptyFlag string
 	var ackEverySet, ackTimeoutSet bool
 	fs.Visit(func(f *flag.Flag) {
-		if (f.Name == "after" || f.Name == "slot" || f.Name == "columns") && f.Value.String() == "" {
+		if (f.Name == "after" || f.Name == "slot" || f.Name == "columns" || f.Name == "partition") && f.Value.String() == "" {
 			emptyFlag = f.Name
 		}
 		if f.Name == "ack-every" {
@@ -156,6 +160,12 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	})
 	if emptyFlag != "" {
 		return watchOptions{}, fmt.Errorf("--%s needs a value", emptyFlag)
+	}
+	if opts.replication && (opts.slot != "" || partitions != "" || len(areas) != 0 || opts.areaInput || columns != "" || noBefore || chunks || takeover || ackEverySet || ackTimeoutSet) {
+		return watchOptions{}, errors.New("watch --replication takes only --after, --json and --no-reconnect")
+	}
+	if partitions != "" && opts.slot == "" {
+		return watchOptions{}, errors.New("--partition requires --slot")
 	}
 	if ackEverySet && opts.slot == "" {
 		return watchOptions{}, errors.New("--ack-every requires --slot")
@@ -175,6 +185,9 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	if len(areas) > 64 {
 		return watchOptions{}, errors.New("watch takes at most 64 areas")
 	}
+	if opts.replication {
+		opts.statement += " REPLICATION"
+	}
 	if opts.slot != "" {
 		if opts.areaInput {
 			return watchOptions{}, errors.New("--area-input requires a watch without --slot")
@@ -184,6 +197,13 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 			return watchOptions{}, fmt.Errorf("invalid slot %q: expected [a-z_][a-z0-9_]*, 1-63 bytes", name)
 		}
 		opts.statement += " SLOT '" + name + "'"
+		if partitions != "" {
+			clause, err := watchPartitionClause(partitions)
+			if err != nil {
+				return watchOptions{}, err
+			}
+			opts.statement += clause
+		}
 	}
 	var areaClause strings.Builder
 	for i, area := range areas {
@@ -228,6 +248,23 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 		opts.statement += fmt.Sprintf(" ACK TIMEOUT %d", ackTimeout)
 	}
 	return opts, nil
+}
+
+func watchPartitionClause(partitions string) (string, error) {
+	numbers := strings.Split(partitions, ",")
+	var seen [256]bool
+	for i, number := range numbers {
+		id, err := strconv.ParseUint(number, 10, 8)
+		if err != nil {
+			return "", fmt.Errorf("--partition: expected a number from 0 to 255, got %q", number)
+		}
+		if seen[id] {
+			return "", fmt.Errorf("--partition: duplicate partition %d", id)
+		}
+		seen[id] = true
+		numbers[i] = strconv.FormatUint(id, 10)
+	}
+	return " PARTITION " + strings.Join(numbers, ", "), nil
 }
 
 func watchColumnName(name string) bool {
@@ -322,8 +359,8 @@ func runWatch(ctx context.Context, opts globalOptions, watch watchOptions, term 
 		return schema, nil
 	}
 	metadata := map[watchSchemaKey]watchSchemaMetadata{}
-	// A catalog watch has no table schema to describe.
-	if !watch.catalog {
+	// Replication carries parameter bytes and may run with REPLICATION alone.
+	if !watch.catalog && !watch.replication {
 		initial, err := lookup()
 		if err != nil {
 			return err
@@ -615,6 +652,19 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 		if ctx.Err() != nil {
 			continue
 		} // UNWATCH drains without decoding or printing.
+		if watch.replication {
+			position, err := printReplicationEvent(stdout, push, watch.json)
+			if ctx.Err() != nil {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if watch.delivered != nil && position.Epoch != "" {
+				*watch.delivered = position
+			}
+			continue
+		}
 		show := func() error { return printWatchEvent(stdout, push, watch.json, schemas, fetch, metadata) }
 		if watch.catalog {
 			show = func() error { return printCatalogEvent(stdout, push, watch.json) }
@@ -832,7 +882,7 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 		if len(columns) == 0 {
 			return errors.New("WATCH: empty schema")
 		}
-		if err := validateColumnDefaults("WATCH", columns); err != nil {
+		if err := validateColumnDefaults("WATCH", columns, true); err != nil {
 			return err
 		}
 		key := watchSchemaKey{position.Epoch, version}
@@ -999,6 +1049,12 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			return err
 		}
 		fmt.Fprintf(&out, "catalog revision %d time_ms %d", revision, timestamp)
+		if len(items) >= 8 {
+			if items[7].Kind != chunkclient.KindBool {
+				return errors.New("WATCH CATALOG: invalid whole inventory flag")
+			}
+			fmt.Fprintf(&out, " whole = %t", items[7].Bool)
+		}
 		if user != nil {
 			fmt.Fprintf(&out, " user %s", user)
 		}
@@ -1057,6 +1113,9 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			fmt.Fprintf(&out, "  %s\n", strings.Join(words, " "))
 		}
 		fields = append(fields, jsonField{"commit_time_ms", timestamp}, jsonField{"user", user}, jsonField{"events", events}, jsonField{"txn", txn})
+		if len(items) >= 8 {
+			fields = append(fields, jsonField{"whole", items[7].Bool})
+		}
 	default:
 		return fmt.Errorf("WATCH: unknown event %q", kind)
 	}
