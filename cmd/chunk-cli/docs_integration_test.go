@@ -135,6 +135,7 @@ func TestDocSlotTranscript(t *testing.T) {
 		watchBulk("column_ids"), null, watchBulk("columns"), null,
 		watchBulk("no_before"), chunkclient.Value{Kind: chunkclient.KindBool},
 		watchBulk("chunks"), chunkclient.Value{Kind: chunkclient.KindBool},
+		watchBulk("channels"), null,
 	)
 	partition := foundationMapValue(
 		watchBulk("partition"), watchInt("0"), watchBulk("acked"), watchInt("2"),

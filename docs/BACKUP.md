@@ -24,6 +24,7 @@ cuts:
 
 The reply reports table cuts, file counts and copied bytes.
 A cut identifies the last included revision, which orders committed changes within a table.
+In a multi-table backup, the server captures each table's revision at one common cut.
 The backup includes table schemas, users and named migration history.
 
 2. Restore one table of the copy while the server keeps serving with `RESTORE TABLE`, or the whole copy offline with `chunkdb_restore`; see [Backup](https://github.com/chunkdb/chunkdb/blob/main/docs/BACKUP.md).
@@ -77,6 +78,7 @@ When the server runs with `--archive-dir` or `--archive-command`, the `archive` 
 
 - **Destination refused:** use a relative name under the server's backup directory, outside its live data directory.
 - **Invalid path:** use `/` separators; roots, backslashes, `..` and symlinks below the backup directory are refused.
+- **Missing restore source:** `RESTORE TABLE` reports `INVALID_ARGUMENT` and names the missing backup. Check its path relative to the server's backup directory.
 - **Permission denied:** use a login with `BACKUP` or `MANAGES USERS`.
 
 The path is resolved on the server, independently of your CLI working directory.

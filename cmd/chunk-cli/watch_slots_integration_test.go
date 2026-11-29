@@ -98,6 +98,32 @@ func TestCLIWatchSlotsIntegration(t *testing.T) {
 	}
 }
 
+func TestCLIWatchTakeoverAfterStart(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (kind u8) CHUNK 2 x 2")
+	s.ok(t, "CREATE SLOT 'consumer' ON world")
+	old := startWatchProcess(t, s.uri, "--slot", "consumer", "--no-reconnect")
+	initial := fixtureStart(t, old, false)
+
+	replacement := startWatchProcess(t, s.uri, "--slot", "consumer", "--takeover")
+	resumed := fixtureStart(t, replacement, false)
+	if resumed.epoch != initial.epoch || resumed.frontier != initial.frontier {
+		t.Fatalf("replacement start %v; initial start %v", resumed.raw, initial.raw)
+	}
+	err := drainWatchFixture(old.lines, old.done, time.Now().Add(8*time.Second), func(line string) error {
+		if !strings.HasPrefix(line, "progress ") {
+			return fmt.Errorf("unexpected output from replaced watch: %s", line)
+		}
+		_, err := initial.ancillary(line, initial.frontier, initial.frontier, 1)
+		return err
+	}, func() { old.finished = true })
+	// KILLED is best-effort. A closed transport also ends the old watch.
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("replaced watch: %v", err)
+	}
+	resumed.stop(t, replacement, resumed.frontier, 1)
+}
+
 func TestCLIWatchSlotPartialBatch(t *testing.T) {
 	s := startServer(t, false)
 	s.ok(t, "CREATE TABLE world (id u8) CHUNK 2 x 2")

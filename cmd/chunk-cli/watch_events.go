@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"regexp"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 )
-
-var watchMessageChannel = regexp.MustCompile(`^[a-z_][a-z0-9_.]{0,62}$`)
 
 func watchMessages(out *bytes.Buffer, push []chunkclient.Value, index int) ([]any, error) {
 	if len(push) <= index {
@@ -22,7 +19,7 @@ func watchMessages(out *bytes.Buffer, push []chunkclient.Value, index int) ([]an
 	result := make([]any, 0, len(messages.Items))
 	for _, pair := range messages.Items {
 		if pair.Kind != chunkclient.KindArray || len(pair.Items) != 2 ||
-			pair.Items[0].Kind != chunkclient.KindBulk || !watchMessageChannel.Match(pair.Items[0].Bulk) ||
+			pair.Items[0].Kind != chunkclient.KindBulk || !chunkclient.ValidFeedChannel(pair.Items[0].Bulk) ||
 			pair.Items[1].Kind != chunkclient.KindBulk || len(pair.Items[1].Bulk) > 16384 {
 			return nil, errors.New("WATCH: invalid message")
 		}

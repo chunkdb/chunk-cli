@@ -860,26 +860,33 @@ func TestCLITransactions(t *testing.T) {
 		t.Fatalf("after COMMIT: %q", out)
 	}
 
-	// Reads see the snapshot; a plain write to a chunk the transaction read
-	// makes COMMIT a CONFLICT that writes nothing.
+	// A disjoint edit in the same chunk survives the transaction's commit.
 	sh.expect("BEGIN", "OK\nchunk*> ", "")
 	sh.expect("GET BLOCK 0 0 FROM world COLUMNS id", "id = 10\nchunk*> ", "")
 	s.ok(t, "SET BLOCK 1 1 IN world id = 30")
-	sh.expect("GET BLOCK 1 1 FROM world COLUMNS id", "NULL\nchunk*> ", "")
 	sh.expect("SET BLOCK 0 0 IN world id = 12", "(applies at COMMIT)\nchunk*> ", "")
+	out, errOut = sh.send("COMMIT")
+	if revision, ok := strings.CutSuffix(out, "\nchunk> "); errOut != "" || !ok || revision != versionOf(0, 0) {
+		t.Fatalf("rebased COMMIT: %q, %q", out, errOut)
+	}
+	if out := s.ok(t, "--blocks", "GET AREA 0 0 TO 0 0 FROM world COLUMNS id"); !strings.Contains(out, "block 0 0\n    id = 12\n") ||
+		!strings.Contains(out, "block 1 1\n    id = 30\n") {
+		t.Fatalf("after rebased COMMIT: %q", out)
+	}
+
+	// Reading the changed block still conflicts, even if another block is
+	// the transaction's only write.
+	sh.expect("BEGIN", "OK\nchunk*> ", "")
+	sh.expect("GET BLOCK 1 1 FROM world COLUMNS id", "id = 30\nchunk*> ", "")
+	s.ok(t, "SET BLOCK 1 1 IN world id = 32")
+	sh.expect("GET BLOCK 1 1 FROM world COLUMNS id", "id = 30\nchunk*> ", "")
+	sh.expect("SET BLOCK 0 0 IN world id = 13", "(applies at COMMIT)\nchunk*> ", "")
 	sh.expect("COMMIT", "chunk> ", "error: CONFLICT reason=chunk_changed")
 	if !strings.Contains(sh.stderr.String(), "(the transaction ended and wrote nothing; run it again from BEGIN)\n") {
 		t.Fatalf("CONFLICT: %q", sh.stderr.String())
 	}
-	if out := s.ok(t, "--blocks", "GET AREA 0 0 TO 0 0 FROM world COLUMNS id"); !strings.Contains(out, "block 0 0\n    id = 10\n") {
+	if out := s.ok(t, "GET BLOCK 0 0 FROM world COLUMNS id"); out != "id = 12\n" {
 		t.Fatalf("after CONFLICT: %q", out)
-	}
-	// Run again, it commits.
-	sh.expect("BEGIN", "OK\nchunk*> ", "")
-	sh.expect("GET BLOCK 1 1 FROM world COLUMNS id", "id = 30\nchunk*> ", "")
-	sh.expect("SET BLOCK 0 0 IN world id = 12", "(applies at COMMIT)\nchunk*> ", "")
-	if out, errOut := sh.send("COMMIT"); errOut != "" || !strings.HasSuffix(out, "\nchunk> ") {
-		t.Fatalf("COMMIT again: %q, %q", out, errOut)
 	}
 
 	// A CONFLICT from a statement inside the transaction ends it too: the
@@ -926,6 +933,45 @@ func TestCLITransactions(t *testing.T) {
 	}
 	if out := s.ok(t, "GET BLOCK 0 0 FROM world COLUMNS id"); out != "id = 12\n" {
 		t.Fatalf("after leaving the shell: %q", out)
+	}
+}
+
+func TestCLITransactionReadsAcrossTables(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (n u8) CHUNK 2 x 2")
+	s.ok(t, "CREATE TABLE palette (kind u8) CHUNK 2 x 2")
+	s.ok(t, "SET BLOCK 0 0 IN world n = 1")
+	s.ok(t, "SET BLOCK 0 0 IN palette kind = 7")
+	sh := s.startShell(t)
+	defer sh.stdin.Close()
+
+	sh.expect("BEGIN", "OK\nchunk*> ", "")
+	sh.expect("GET BLOCK 0 0 FROM world", "n = 1\nchunk*> ", "")
+	s.ok(t, "SET BLOCK 0 0 IN palette kind = 8")
+	sh.expect("GET BLOCK 0 0 FROM palette", "kind = 7\nchunk*> ", "")
+	sh.expect("SET BLOCK 0 0 IN world n = 2", "(applies at COMMIT)\nchunk*> ", "")
+	sh.expect("COMMIT", "chunk> ", "error: CONFLICT reason=chunk_changed")
+	if out := s.ok(t, "GET BLOCK 0 0 FROM world"); out != "n = 1\n" {
+		t.Fatalf("cross-table conflict applied the write: %q", out)
+	}
+
+	sh.expect("BEGIN", "OK\nchunk*> ", "")
+	sh.expect("GET BLOCK 0 0 FROM palette", "kind = 8\nchunk*> ", "")
+	sh.expect("SET BLOCK 0 0 IN world n = 2", "(applies at COMMIT)\nchunk*> ", "")
+	sh.expect("SET BLOCK 0 0 IN palette kind = 9", "chunk*> ", "error: INVALID_ARGUMENT reason=invalid_argument")
+	sh.expect("GET BLOCK 0 0 FROM palette", "kind = 8\nchunk*> ", "")
+	sh.expect("GET BLOCK 0 0 FROM world", "n = 2\nchunk*> ", "")
+	if out, errOut := sh.send("COMMIT"); errOut != "" || !strings.HasSuffix(out, "\nchunk> ") {
+		t.Fatalf("COMMIT after a refused write: %q, %q", out, errOut)
+	}
+	if out := s.ok(t, "GET BLOCK 0 0 FROM world"); out != "n = 2\n" {
+		t.Fatalf("first table after COMMIT: %q", out)
+	}
+	if out := s.ok(t, "GET BLOCK 0 0 FROM palette"); out != "kind = 8\n" {
+		t.Fatalf("second table after COMMIT: %q", out)
+	}
+	if code := sh.exit(); code != 0 {
+		t.Fatalf("exit: %d, %q", code, sh.stderr.String())
 	}
 }
 

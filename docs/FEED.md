@@ -79,6 +79,7 @@ chunk-cli --uri "$CHUNKDB_URI" "DROP SLOT 'consumer' ON world"
     columns = NULL
     no_before = false
     chunks = false
+    channels = NULL
   owner = admin
   partitions:
     1) partition = 0, acked = 2, attached = false, peer = NULL, last_ack_ms = NULL
@@ -120,9 +121,10 @@ After the change prints, press Ctrl-C to stop the watch. The [world example scri
 - `--slot` resumes from its saved acknowledgement and acknowledges only completely printed eligible events.
 - `--ack-every` requires a slot; its default is 1, counting change, chunks and progress events.
 - `--columns a,b` projects block columns in the requested order; chunk metadata remains complete. `--no-before` omits before rows.
+- `--channel <name>` selects commits by the channel of their published message. Repeat it to match any of up to 64 names.
 - `--chunks` streams committed chunk versions and binary forms, including a nullable form for deletion.
 - Chunk-column changes appear in chunk change metadata; binary chunk forms retain the complete chunk-column row.
-- `--takeover` requires a slot and replaces its active consumer on the first attach; reconnects never take the slot over.
+- `--takeover` requires a slot and replaces its active consumer on the first attach, as soon as that consumer's WATCH has succeeded. Reconnects never take the slot over.
 - `--ack-timeout-ms <ms>` requires a slot and a positive mutation acknowledgement deadline.
 - `--json` prints one JSON object per line, including before/after rows and event metadata.
 
@@ -130,7 +132,7 @@ Slot names match `[a-z_][a-z0-9_]*` and contain 1–63 bytes.
 Creating and dropping slots requires `ADMIN`.
 Watching requires `READ`; watching another user's slot also requires `ADMIN` on `*`.
 
-CREATE SLOT stores AREA, COLUMNS, NO BEFORE and CHUNKS filters.
+CREATE SLOT stores AREA, COLUMNS, NO BEFORE, CHUNKS and CHANNEL filters.
 Use comma-separated AREA clauses to save up to 64 areas with the same axes.
 `OWNER <user>` sets the slot's owner; it defaults to the user running CREATE SLOT, and the user need not exist yet.
 Under `--auth none`, CREATE SLOT without OWNER records no owner.
@@ -139,6 +141,7 @@ Omitted watch filters inherit the slot's saved filters; explicit filters must ma
 Changing filters requires a different slot.
 `SHOW SLOTS` includes typed filters, stable column IDs, nullable loss reasons and the owner.
 The `areas` list contains all saved areas in coordinate order and is `NULL` for a whole-table slot. The `area` field holds the bounds when exactly one area is saved and is `NULL` otherwise.
+`filters.channels` lists distinct saved channel names in lexical order, or `NULL` when the slot has no channel filter.
 `partitions` lists each partition's acknowledgement and attachment details. A slot created without `PARTITIONS` has one entry, numbered 0.
 When exactly one watch is attached, `peer` gives its `[address]:port` as shown by `SHOW CONNECTIONS`. Otherwise it is `NULL`.
 `last_ack_ms` is the time in milliseconds since the latest accepted ACK among the attached watches. It is `NULL` until an attached watch has acknowledged a position.
@@ -179,7 +182,7 @@ WATCH AREA 1 0 TO 1 0, AREA 3 0 TO 3 0
 ```
 
 The reply is `area <epoch>:<revision>` after the old areas' pushes and before changes for the new areas. With `--json` it is `{"type":"area","position":{"epoch":"…","revision":…}}`.
-A refused replacement prints the error to stderr and keeps the old areas. Reconnection uses the last confirmed areas.
+A refused replacement prints the error to stderr and keeps the old areas. Area replacement keeps any channel filter, and reconnection uses the last confirmed areas.
 
 ## Publish a message
 
@@ -192,6 +195,25 @@ chunk-cli --uri "$CHUNKDB_URI" --in message.bin "SET BLOCK 0 0 IN world kind = 1
 Use `--in 2=message.bin` and `PUBLISH 'world.updated' $2` when a binary SET CHUNK uses `$1` for the chunk form.
 The write returns its usual reply. A change or chunks event with a message prints a `message <channel>: x'hex'` line. JSON adds `messages` with `{channel,message}` objects and hex-encoded payloads.
 For area watches, the server drops the message if the commit has no data in the watched areas.
+
+## Watch selected message channels
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" watch world --channel world.updated --channel world.deleted
+```
+
+Channel names use 1–63 bytes and match `[a-z_][a-z0-9_.]*`.
+Matching commits keep their messages and the rows selected by the other watch filters.
+Skipped commits can still advance progress.
+
+To retain the filter in a slot, create it with a CHANNEL list, then attach using its name.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "CREATE SLOT 'updates' ON world CHANNEL 'world.updated', 'world.deleted'"
+chunk-cli --uri "$CHUNKDB_URI" watch world --slot updates
+```
+
+The watch inherits the slot's channels when you omit `--channel`. An explicit list must match the saved set, regardless of order or repeats. The same filter applies to every partition of a slot.
 
 ## Watch replication
 
@@ -226,6 +248,7 @@ catalog revision <revision> time_ms <time-ms> whole = false user admin
 Without `--after`, the first event is a snapshot of the visible catalog. Start your copy from it.
 Each later event prints one `action kind name` line per change, with `on <table>` for a slot, and names the user whose statement made it.
 `--json` prints each event with the `data` of each change: the DESCRIBE map of a table, the SHOW USERS map of a user, and a slot's filters and owner.
+Catalog slot records include the same `filters.channels` as SHOW SLOTS. On the first resume from a position saved before that field was added, the server sends a resync and a fresh snapshot.
 `whole` is true when a snapshot contains every table identity. An incremental event or an incomplete snapshot carries false. The field appears in text and JSON when the server sends it.
 An authorized catalog watch can also see user records change when a DROP TABLE removes grants or a RENAME TO moves them.
 A `resync` line means the server could not continue from the last position. Rebuild your copy from the next snapshot.

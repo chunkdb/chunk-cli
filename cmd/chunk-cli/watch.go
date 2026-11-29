@@ -128,6 +128,7 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	var partitions string
 	var noBefore, chunks, takeover bool
 	var ackTimeout uint64
+	var channels []string
 	fs.Var(&areas, "area", "inclusive chunk rectangle; repeat for several")
 	fs.BoolVar(&opts.areaInput, "area-input", false, "read WATCH AREA lines from stdin")
 	fs.StringVar(&after, "after", "", "epoch:revision")
@@ -135,6 +136,16 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	fs.StringVar(&partitions, "partition", "", "comma-separated slot partition numbers")
 	fs.BoolVar(&opts.replication, "replication", false, "stream single-table replication events")
 	fs.StringVar(&columns, "columns", "", "comma-separated projected column names")
+	fs.Func("channel", "only commits published on this channel; repeat for several", func(name string) error {
+		if !chunkclient.ValidFeedChannel([]byte(name)) {
+			return errors.New("channel names must match [a-z_][a-z0-9_.]* and have 1 to 63 bytes")
+		}
+		if len(channels) == chunkclient.MaxFeedChannels {
+			return fmt.Errorf("watch takes at most %d channels", chunkclient.MaxFeedChannels)
+		}
+		channels = append(channels, "'"+name+"'")
+		return nil
+	})
 	fs.BoolVar(&noBefore, "no-before", false, "omit before rows")
 	fs.BoolVar(&chunks, "chunks", false, "stream committed chunk forms")
 	fs.BoolVar(&takeover, "takeover", false, "replace a slot's active consumer")
@@ -161,7 +172,7 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	if emptyFlag != "" {
 		return watchOptions{}, fmt.Errorf("--%s needs a value", emptyFlag)
 	}
-	if opts.replication && (opts.slot != "" || partitions != "" || len(areas) != 0 || opts.areaInput || columns != "" || noBefore || chunks || takeover || ackEverySet || ackTimeoutSet) {
+	if opts.replication && (opts.slot != "" || partitions != "" || len(areas) != 0 || opts.areaInput || columns != "" || len(channels) != 0 || noBefore || chunks || takeover || ackEverySet || ackTimeoutSet) {
 		return watchOptions{}, errors.New("watch --replication takes only --after, --json and --no-reconnect")
 	}
 	if partitions != "" && opts.slot == "" {
@@ -247,6 +258,9 @@ func parseWatchArgs(args []string, json bool) (watchOptions, error) {
 	if ackTimeoutSet {
 		opts.statement += fmt.Sprintf(" ACK TIMEOUT %d", ackTimeout)
 	}
+	if len(channels) > 0 {
+		opts.statement += " CHANNEL " + strings.Join(channels, ", ")
+	}
 	return opts, nil
 }
 
@@ -303,8 +317,6 @@ func runWatch(ctx context.Context, opts globalOptions, watch watchOptions, term 
 	if err != nil {
 		return err
 	}
-	// A statement connection occupies a server worker until closed. Describe
-	// before opening the stream so even a one-worker server can start WATCH.
 	var projectedIDs []uint32
 	var projectionEpoch string
 	schemas := map[watchSchemaKey][]chunkclient.Column{}
@@ -426,8 +438,8 @@ func runWatch(ctx context.Context, opts globalOptions, watch watchOptions, term 
 	}
 }
 
-// withoutTakeover drops the TAKEOVER keyword; table, column and slot names
-// are lowercase, so no name is taken for it.
+// withoutTakeover drops the TAKEOVER keyword. Names in generated watch
+// statements are lowercase, and slot and channel names have no spaces.
 func withoutTakeover(statement string) string {
 	words := strings.Fields(statement)
 	kept := words[:0]

@@ -1,20 +1,25 @@
 # Write several blocks together
 
 Use the shell to publish several changes in one transaction.
-A transaction reads a snapshot and publishes its writes together on one connection and one table.
-Set the variables in [Connection](CONNECTION.md) and use an unused `world` name.
+A transaction reads several tables at a common snapshot and publishes all of its writes to one table on the same connection.
+Its first executable statement, including PING or DESCRIBE, captures the snapshot of the tables you can read.
+Set the variables in [Connection](CONNECTION.md) and use unused `world` and `palette` names.
 
-1. Create a table.
+1. Create the tables and give the palette an initial value.
 
 ```sh docs-check-shell
 chunk-cli --uri "$CHUNKDB_URI" "CREATE TABLE world (kind u8) CHUNK 2 x 2"
+chunk-cli --uri "$CHUNKDB_URI" "CREATE TABLE palette (kind u8) CHUNK 2 x 2"
+chunk-cli --uri "$CHUNKDB_URI" "SET BLOCK 0 0 IN palette kind = 5"
 ```
 
 ```output
 OK
+OK
+1
 ```
 
-2. Begin, write two blocks, and commit on the shell's connection.
+2. Begin, read the palette, write two blocks in world, and commit.
 
 ```sh
 chunk-cli --uri "$CHUNKDB_URI" shell
@@ -22,6 +27,7 @@ chunk-cli --uri "$CHUNKDB_URI" shell
 
 ```cql docs-check
 BEGIN
+GET BLOCK 0 0 FROM palette
 SET BLOCK 0 0 IN world kind = 4
 SET BLOCK 1 1 IN world kind = 5
 COMMIT
@@ -30,6 +36,7 @@ GET BLOCK 1 1 FROM world
 
 ```output
 OK
+kind = 5
 (applies at COMMIT)
 (applies at COMMIT)
 1
@@ -45,18 +52,24 @@ A commit without writes prints `(nothing written)`.
 
 | Error | When | What to do |
 | --- | --- | --- |
-| `CONFLICT` | Another write changes a chunk you read or wrote | Run the transaction again from `BEGIN` |
+| `CONFLICT reason=chunk_changed` | COMMIT with writes finds that a block you read or edited now differs, or a whole-chunk dependency has a newer revision | Run the transaction again from `BEGIN` |
+| `CONFLICT reason=snapshot_busy` | A table you use was busy or its revision advanced while the server captured the snapshot | Run the transaction again from `BEGIN` |
+| `INVALID_ARGUMENT` on a write to a second table | A write is already staged for another table | Commit or roll back the earlier writes before writing to the other table |
 | One-shot transaction refused | You send `BEGIN`, `COMMIT` or `ROLLBACK` outside the shell | Use `shell` |
 | Statement refused | You use an unsupported statement inside a transaction | Roll back before running it |
 
-After `CONFLICT` the transaction has written nothing, and the shell sends `ROLLBACK` for it.
+A `CONFLICT` discards the transaction's writes. The shell sends `ROLLBACK` for conflicts during a statement before COMMIT. A conflict from COMMIT has already closed the transaction.
 Interactive shell transactions are retried manually.
 Transaction files use the bounded retries described below.
 An ordinary statement error prints to stderr, and the shell continues.
+Independent edits to different blocks in the same chunk can both commit.
+GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, AGGREGATE and expressions that read chunk columns depend on the affected chunks' revisions.
 
 `ROLLBACK`, leaving the shell or losing the connection discards uncommitted writes.
-Transactions allow GET BLOCK, GET CHUNK, GET AREA, AGGREGATE, SET BLOCK, DELETE BLOCK, SET CHUNK, DESCRIBE, PING, SHOW CONNECTIONS, CANCEL and KILL CONNECTION; `BEGIN READ ONLY` refuses the writes and also allows SCAN CHUNKS without SINCE.
+Transactions allow GET BLOCK, GET CHUNK, GET AREA, GET BLOCKS, AGGREGATE, SET BLOCK, DELETE BLOCK, SET CHUNK, DESCRIBE, PING, SHOW CONNECTIONS, CANCEL and KILL CONNECTION.
+`BEGIN READ ONLY` refuses writes and also allows SCAN CHUNKS without SINCE.
 Conditional `IF VERSION` writes and other statements are refused inside a transaction.
+Earlier relaxed writes used as inputs have their own durability boundary. Run FLUSH WAL after writing those inputs and before BEGIN when they need to survive a crash.
 See [Transactions](https://github.com/chunkdb/chunkdb/blob/main/docs/TRANSACTIONS.md) for snapshot and conflict rules.
 
 ## Transaction files

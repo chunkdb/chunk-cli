@@ -344,8 +344,9 @@ Users
   CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS
   PASSWORD and ADD PASSWORD take a password and send its verifier.
 Feeds
-  CREATE SLOT (including several areas and PARTITIONS), DROP SLOT, SHOW SLOTS, APPLY $1
+  CREATE SLOT (including several areas, PARTITIONS and CHANNEL), DROP SLOT, SHOW SLOTS, APPLY $1
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
+  Use --channel <name> to select commits by their published message channel.
   Use watch <table> --replication for WATCH REPLICATION.
   Use --slot <name> --partition <p[,p...]> to hold selected partitions.
   Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
@@ -405,6 +406,7 @@ Watch options:
                             (repeat for several areas)
   --area-input              read WATCH AREA statements from stdin
   --columns <a,b>           projected columns
+  --channel <name>          only commits published on this channel (repeat for several)
   --no-before               omit before rows
   --chunks                  stream committed chunk forms
   --after <epoch:revision>  resume from a retained position

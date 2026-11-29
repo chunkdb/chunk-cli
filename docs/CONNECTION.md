@@ -56,6 +56,8 @@ Set `--channel-binding off` when a load balancer in front of the server ends TLS
 
 The default network timeout is `5s`.
 Use `--timeout 10s` to change it.
+The CLI timeout for an ordinary request covers the exchange. The server separately enforces deadlines for incoming parameter frames and for progress while sending replies.
+An incomplete parameter frame can return `PROTOCOL reason=protocol` before closure. A stalled reply closes the connection.
 One-shot statements and interactive shell statements are not retried.
 [Transaction files](TRANSACTIONS.md#transaction-files) retry known retryable errors unless `--no-retry` is set.
 
@@ -100,6 +102,7 @@ See [Commands](COMMANDS.md) for all options.
 It resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
 Until an event is printed, the initial watch start position is used.
 Table watches with `--area-input` resume with the last confirmed replacement areas.
+Channel filters carry over to the next attachment.
 Replication watches resume after the last fully printed commit, schema, collection, compaction or progress event. They stop on `resync` so you can rebuild from a new copy.
 Catalog watches resume from the requested `--after` position or the last printed catalog event or progress. If the catalog snapshot is still pending, reconnecting requests the full catalog again.
 An incomplete frame or failed output write never advances the position.

@@ -186,22 +186,23 @@ func TestWatchReconnectRenamesProjectedColumns(t *testing.T) {
 // Only the first attach takes the slot over; a reconnect that finds the slot
 // held by another consumer ends the watch with SLOT_BUSY.
 func TestWatchReconnectNeverTakesOver(t *testing.T) {
-	watch, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--partition", "0,2", "--ack-every", "10", "--takeover", "--ack-timeout-ms", "500"}, false)
+	watch, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--partition", "0,2", "--ack-every", "10", "--takeover", "--ack-timeout-ms", "500", "--channel", "world.updated"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumed := "WATCH world SLOT 'consumer' PARTITION 0, 2 ACK TIMEOUT 500 AFTER " + watchEpoch + " 1"
+	resumed := "WATCH world SLOT 'consumer' PARTITION 0, 2 ACK TIMEOUT 500 CHANNEL 'world.updated' AFTER " + watchEpoch + " 1"
+	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":0\r\n")
 	uri, done := retryFixture(t, [][]retryExchange{
 		{{"DESCRIBE world", admissionDescribe(watchEpoch, 1, admissionColumn("v", "u8", 1), 1, 2)}},
-		{{"WATCH world SLOT 'consumer' PARTITION 0, 2 TAKEOVER ACK TIMEOUT 500", "+OK " + watchEpoch + " 0\r\n" + fixtureProgressWire(1)}},
-		{{resumed, "-SLOT_BUSY reason=slot_attached the slot has a consumer\r\n"}},
+		{{"WATCH world SLOT 'consumer' PARTITION 0, 2 TAKEOVER ACK TIMEOUT 500 CHANNEL 'world.updated'", start + fixtureProgressWire(1)}},
+		{{resumed, "-ERR SLOT_BUSY reason=slot_attached feed slot already has a watch\r\n"}},
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	out := &retryProgressOutput{cancel: cancel, revision: 99}
 	err = runWatch(ctx, globalOptions{URI: uri, Timeout: time.Second}, watch, console{}, out)
 	var server *chunkclient.ServerError
-	if !errors.As(err, &server) || server.Code != "SLOT_BUSY" {
+	if !errors.As(err, &server) || server.Code != "SLOT_BUSY" || server.Keys["reason"] != "slot_attached" {
 		t.Fatalf("got %v", err)
 	}
 	waitSlotServer(t, done)
