@@ -62,13 +62,17 @@ func TestTableByteStatsWire(t *testing.T) {
 }
 
 func TestMigrationUnitReplyWire(t *testing.T) {
-	record := func(outcome, steps string) string {
-		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", "_\r\n",
-			"statement", watchWireBulk("ALTER TABLE world ADD COLUMN a u8"), "outcome", watchWireBulk(outcome), "steps", steps)
+	record := func(statement, outcome, steps string) string {
+		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", watchWireBulk("admin"),
+			"statement", watchWireBulk(statement), "outcome", watchWireBulk(outcome), "steps", steps)
 	}
-	checkAdminReply(t, "SHOW MIGRATIONS", record("applied", "_\r\n"), "outcome = applied\n  steps = NULL", `"outcome":"applied","steps":null`)
-	checkBadAdminReply(t, "SHOW MIGRATIONS", record("skipped", "_\r\n"), "invalid outcome")
-	checkBadAdminReply(t, "SHOW MIGRATIONS", record("applied", "*1\r\n:0\r\n"), "invalid step text")
+	// The server's migration engine test uses this unparseable ledger entry.
+	const legacy = "ALTER TABLE own SECRET own_text"
+	checkAdminReply(t, "SHOW MIGRATIONS", record(legacy, "applied", "_\r\n"),
+		"1) name = a, applied_ms = 123, user = admin, statement = "+legacy+", outcome = applied, steps = NULL\n",
+		`"statement":"`+legacy+`","outcome":"applied","steps":null`)
+	checkBadAdminReply(t, "SHOW MIGRATIONS", record(legacy, "skipped", "_\r\n"), "invalid outcome")
+	checkBadAdminReply(t, "SHOW MIGRATIONS", record("ALTER TABLE world ADD COLUMN a u8", "applied", "*1\r\n:0\r\n"), "invalid step text")
 }
 
 func TestCommitTimeDefaultWire(t *testing.T) {

@@ -209,9 +209,14 @@ func TestFoundationJSONFlagError(t *testing.T) {
 func TestFoundationReservedCatalogFields(t *testing.T) {
 	null := chunkclient.Value{Kind: chunkclient.KindNull}
 	event := foundationMapValue(watchBulk("kind"), watchBulk("future"), watchBulk("action"), null, watchBulk("name"), null, watchBulk("table"), null, watchBulk("data"), foundationMapValue(watchBulk("future"), watchInt("9007199254740992")), watchBulk("extension"), watchArray(null))
-	push := watchPush("catalog", watchInt("1"), null, watchArray(event), null, null)
+	whole := chunkclient.Value{Kind: chunkclient.KindBool, Bool: false}
+	push := watchPush("catalog", watchInt("1"), null, watchArray(event), null, whole, watchBulk("future-catalog-field"))
 	var out bytes.Buffer
-	if err := printWatchEvent(&out, push, true, nil, nil); err != nil || !strings.Contains(out.String(), `"future":"9007199254740992"`) {
+	if err := printWatchEvent(&out, push, true, nil, nil); err != nil ||
+		!strings.Contains(out.String(), `"future":"9007199254740992"`) ||
+		!strings.Contains(out.String(), `"extension":[null]`) ||
+		!strings.Contains(out.String(), `"whole":false`) ||
+		strings.Contains(out.String(), "future-catalog-field") {
 		t.Fatal(out.String(), err)
 	}
 	broken := event
@@ -219,7 +224,7 @@ func TestFoundationReservedCatalogFields(t *testing.T) {
 	broken.Map[0].Value = watchInt("1")
 	push.Items[5] = watchArray(broken)
 	out.Reset()
-	if err := printWatchEvent(&out, push, true, nil, nil); err == nil || out.Len() != 0 {
+	if err := printWatchEvent(&out, push, true, nil, nil); err == nil || err.Error() != "WATCH: invalid catalog kind" || out.Len() != 0 {
 		t.Fatal("invalid catalog field printed", err, out.String())
 	}
 }
