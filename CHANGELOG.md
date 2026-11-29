@@ -7,6 +7,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Changed
+- Accept ordered endpoint lists in the URI or with repeated `--endpoint` flags. Discover the serving primary for a table, reconnect the shell and table watches after failover, and preserve the error from any failed write. An interrupted shell transaction requires ROLLBACK before the shell accepts further statements. Node-local commands require a single endpoint. Part of chunkdb/chunkdb#155.
 - Validate and display `present_blocks` in SHOW TABLE STATS and saved channel filters in SHOW SLOTS and WATCH CATALOG. Part of chunkdb/chunkdb#151.
 - Stream single-table replication events with `watch --replication`, preserving exact row bytes and chunk forms as hex. Report whether a catalog snapshot includes every table identity. Part of chunkdb/chunkdb#151.
 - Select durable slot partitions with `watch --partition` and validate per-partition acknowledgement details in `SHOW SLOTS`. Part of chunkdb/chunkdb#151.

@@ -1,9 +1,26 @@
 package chunkuri
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestParseMultiAddressURI(t *testing.T) {
+	parsed, err := Parse("chunks://bot:p%2Cw%40x@first:1234,[::1],third:4321/world")
+	want := []Endpoint{{Host: "::1", Port: DefaultPort}, {Host: "third", Port: 4321}}
+	if err != nil || !parsed.Secure || parsed.Address() != "first:1234" ||
+		parsed.User != "bot" || parsed.Password != "p,w@x" || parsed.Table != "world" ||
+		!reflect.DeepEqual(parsed.Alternates, want) {
+		t.Fatalf("parsed %#v, error %v", parsed, err)
+	}
+	for _, authority := range []string{"first,", ",last", "first,,last", "first,::1", "first,[last]", "first,last:", "first,last:65536", strings.Repeat("host,", MaxEndpoints) + "last"} {
+		_, err := Parse("chunk://bot:secret@" + authority + "/world")
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%q: error %v", authority, err)
+		}
+	}
+}
 
 func TestParseChunkURI(t *testing.T) {
 	parsed, err := Parse("chunk://token@localhost:4242/")

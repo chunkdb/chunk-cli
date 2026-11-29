@@ -22,6 +22,8 @@ const version = "1.2.0"
 
 type globalOptions struct {
 	URI            string
+	Endpoints      []chunkuri.Endpoint
+	Table          string
 	User           string
 	PasswordFile   string
 	Timeout        time.Duration
@@ -78,7 +80,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if err != nil {
 				return fail(err)
 			}
-			watchArgs = withURITable(watchArgs, uri.Table)
+			table := opts.Table
+			if table == "" {
+				table = uri.Table
+			}
+			watchArgs = withURITable(watchArgs, table)
 		}
 		watch, err := parseWatchArgs(watchArgs, opts.Statement.json)
 		if err != nil {
@@ -132,9 +138,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	term := console{in: stdin, out: stderr}
-	client, reconnect, err := connectAgain(opts, term)
+	target, err := newConnectionTarget(opts, nil, statement)
 	if err != nil {
 		return fail(err)
+	}
+	login, err := loginFor(opts, target.endpoints[0], term)
+	if err != nil {
+		return fail(err)
+	}
+	client, endpoint, err := target.openCommand(login)
+	if err != nil {
+		return fail(err)
+	}
+	if shell {
+		return runShell(client, term, stdout, opts.Statement, target, login)
 	}
 	defer func() {
 		_ = client.Close()
@@ -144,58 +161,48 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = runMigrations(client, migrations, stdout, opts.Statement.json)
 	} else if strings.EqualFold(rest[0], "migrations") {
 		err = listMigrations(client, stdout, opts.Statement)
-	} else if shell {
-		return runShell(client, term, stdout, opts.Statement)
 	} else {
-		stop := cancelOnInterrupt(client, reconnect, stderr)
+		stop := cancelOnInterrupt(client, func() (*chunkclient.Client, error) {
+			// Connection IDs are process-local.
+			return connectEndpoint(context.Background(), opts, endpoint.uri, login)
+		}, stderr)
 		err = execute(client, nil, statement, opts.Statement, stdout, term)
 		stop()
 	}
 	if err != nil {
-		return fail(err)
+		exit := fail(err)
+		if target.multi() && needsRediscovery(client, err) {
+			_ = client.Close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			target.rediscover(ctx, login)
+		}
+		return exit
 	}
 	return 0
 }
 
 // connectAgain opens the connection like connect and returns a function that
-// opens another with the same login, without asking for the password again.
+// opens another to the same endpoint with the same login.
 func connectAgain(opts globalOptions, term console) (*chunkclient.Client, func() (*chunkclient.Client, error), error) {
-	parsedURI, err := chunkuri.Parse(opts.URI)
+	target, err := newConnectionTarget(opts, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	login, err := loginFor(opts, parsedURI, term)
+	login, err := loginFor(opts, target.endpoints[0], term)
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := connectLogin(opts, parsedURI, login)
-	return client, func() (*chunkclient.Client, error) { return connectLogin(opts, parsedURI, login) }, err
+	client, endpoint, err := target.openCommand(login)
+	return client, func() (*chunkclient.Client, error) {
+		return connectEndpoint(context.Background(), opts, endpoint.uri, login)
+	}, err
 }
 
 // connect opens the connection and logs in with HELLO 3.
 func connect(opts globalOptions, term console) (*chunkclient.Client, error) {
 	client, _, err := connectAgain(opts, term)
 	return client, err
-}
-
-func connectLogin(opts globalOptions, parsedURI chunkuri.Parsed, login chunkclient.Login) (*chunkclient.Client, error) {
-	client, err := chunkclient.Dial(chunkclient.Config{
-		URI:            parsedURI,
-		Timeout:        opts.Timeout,
-		TLSInsecure:    opts.TLSInsecure,
-		TLSServerName:  opts.TLSServerName,
-		TLSRootCAs:     opts.TLSRootCAs,
-		ChannelBinding: opts.ChannelBinding,
-		SessionOptions: opts.SessionOptions,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := client.Hello(login); err != nil {
-		_ = client.Close()
-		return nil, loginError(login, err)
-	}
-	return client, nil
 }
 
 // loginError adds the next step for a refused login.
@@ -210,19 +217,27 @@ func loginError(login chunkclient.Login, err error) error {
 	return fmt.Errorf("connecting failed: %w", err)
 }
 
-// runShell reads one statement per line. A server error is printed and the
-// shell goes on; an error that leaves the connection unusable ends it.
+// runShell reads one statement per line and returns the exit status.
+// A multi-address shell can reopen a lost connection.
 // BEGIN, COMMIT and ROLLBACK run on the shell's connection, and the prompt
 // shows an open transaction; leaving the shell closes the connection, which
 // rolls an open transaction back.
-func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaults statementOptions) int {
+func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaults statementOptions, target connectionTarget, login chunkclient.Login) int {
+	defer func() {
+		if client != nil {
+			_ = client.Close()
+		}
+	}()
 	stderr := term.out
 	txn := &shellTxn{}
+	interrupted := false
 	scanner := bufio.NewScanner(term.in)
 	scanner.Buffer(make([]byte, 0, 4096), 1024*1024)
 	for {
 		prompt := "chunk> "
-		if txn.open {
+		if interrupted {
+			prompt = "chunk!> "
+		} else if txn.open {
 			prompt = "chunk*> "
 		}
 		if _, err := fmt.Fprint(stdout, prompt); err != nil {
@@ -245,20 +260,45 @@ func runShell(client *chunkclient.Client, term console, stdout io.Writer, defaul
 			continue
 		}
 		opts, statement, err := parseLineOptions(line, defaults)
+		if err == nil && interrupted {
+			if !strings.EqualFold(statement, "ROLLBACK") || opts.hasIn() || opts.out != "" {
+				printError(stderr, errors.New("transaction interrupted by failover; run ROLLBACK before continuing"), opts.json)
+				continue
+			}
+			interrupted = false
+			if err := printReply(stdout, chunkclient.Value{Kind: chunkclient.KindSimple, Text: "OK"}, opts); err != nil {
+				return printError(stderr, err, opts.json)
+			}
+			continue
+		}
+		if err == nil && target.multi() {
+			err = target.checkStatement(statement)
+		}
+		wasOpen := txn.open
 		if err == nil {
 			err = execute(client, txn, statement, opts, stdout, term)
 		}
-		if broken := client.Broken(); broken != nil {
-			if err == nil {
-				if errors.Is(broken, chunkclient.ErrSelfKilled) {
-					return 0
-				}
-				err = broken
+		broken := client.Broken()
+		if err == nil && broken != nil {
+			if errors.Is(broken, chunkclient.ErrSelfKilled) {
+				return 0
 			}
-			return printError(stderr, err, opts.json)
+			err = broken
 		}
-		if err != nil {
-			printError(stderr, err, opts.json)
+		if err == nil {
+			continue
+		}
+		exit := printError(stderr, err, opts.json)
+		if target.multi() && needsRediscovery(client, err) {
+			_ = client.Close()
+			interrupted = wasOpen || txnControlOf(statement) == txnBegin
+			*txn = shellTxn{}
+			client, _, err = target.openCommand(login)
+			if err != nil {
+				return printError(stderr, err, opts.json)
+			}
+		} else if broken != nil {
+			return exit
 		}
 	}
 }
@@ -271,6 +311,18 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 	fs.Usage = func() {}
 
 	fs.StringVar(&opts.URI, "uri", "chunk://127.0.0.1:4242/", "connection URI: chunk://user:password@host:port/ or chunks://user:password@host:port/")
+	fs.Func("endpoint", "append a host[:port] to the URI (repeatable)", func(raw string) error {
+		if len(opts.Endpoints) >= chunkuri.MaxEndpoints-1 {
+			return fmt.Errorf("a connection target takes at most %d endpoints", chunkuri.MaxEndpoints)
+		}
+		endpoint, err := chunkuri.ParseEndpoint(raw)
+		if err != nil {
+			return err
+		}
+		opts.Endpoints = append(opts.Endpoints, endpoint)
+		return nil
+	})
+	fs.StringVar(&opts.Table, "table", "", "routing table for a multi-address connection")
 	fs.StringVar(&opts.User, "user", "", "the user to log in as (preferred over the URI's user)")
 	fs.StringVar(&opts.PasswordFile, "password-file", "", "read the login password from the file's first line")
 	fs.DurationVar(&opts.Timeout, "timeout", 5*time.Second, "network timeout")
@@ -346,6 +398,7 @@ Tables and migrations
 Transactions
   BEGIN [READ ONLY], COMMIT, ROLLBACK
   The chunk*> prompt marks an open transaction. COMMIT publishes its writes.
+  After a reconnect, chunk!> requires ROLLBACK before continuing.
 Users
   CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS
   PASSWORD and ADD PASSWORD take a password and send its verifier.
@@ -379,7 +432,9 @@ Usage:
   chunk-cli version | help
 
 Options:
-  --uri <chunk://user:password@host:port/ | chunks://user:password@host:port/>
+  --uri <chunk[s]://user:password@host[:port][,host[:port]...]/[table]>
+  --endpoint <host[:port]>  append another endpoint to the URI (repeatable)
+  --table <name>            routing table for a multi-address connection
   --user <name>             the user to log in as (preferred over the URI's)
   --password-file <file>    the login password, from the file's first line
                             (also CHUNKDB_PASSWORD; asked for on a terminal)
