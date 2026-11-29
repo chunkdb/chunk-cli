@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -155,10 +156,13 @@ func TestCLIMigrationUnit(t *testing.T) {
 	if got := s.ok(t, "migrate", good); got != "columns skipped\n" {
 		t.Fatal(got)
 	}
-	var records []struct{ Name, Statement string }
+	var records []struct {
+		Name, Statement, Outcome string
+		Steps                    []string
+	}
 	got := s.ok(t, "--json", "migrations")
 	if err := json.Unmarshal([]byte(got), &records); err != nil || len(records) != 1 || records[0].Name != "columns" ||
-		records[0].Statement != first+"; "+second {
+		records[0].Statement != first+"; "+second || records[0].Outcome != "applied" || !slices.Equal(records[0].Steps, []string{first, second}) {
 		t.Fatal(got, err)
 	}
 }

@@ -58,7 +58,7 @@ func normalizeDocOutput(output string) string {
 		{`(?m)^(change revision \d+ time_ms )-?\d+`, `${1}<time-ms>`},
 		{`(?m)^([ \t]*version = (?:\d+|NULL)\n[ \t]*schema_version = \d+\n[ \t]*commit_time_ms = )\d+(\n[ \t]*present = \d+ of \d+ blocks\n)`, `${1}<time-ms>${2}`},
 		{`(?m)^((?:chunks:\n(?:  \d+\) \[-?\d+, -?\d+(?:, -?\d+){1,2}\]\n)+|chunks = \[\]\n)more = (?:true|false)\nepoch = )[0-9a-f]{32}(\nposition = (?:\d+|NULL)\nretained_deletion_floor = \d+\n)`, `${1}<epoch>${2}`},
-		{`(?m)^(\d+\) name = [a-z_][a-z0-9_]*, applied_ms = )\d+`, `${1}<time-ms>`},
+		{`(?m)^([1-9]\d*\)\n  name = [a-z_][a-z0-9_]*\n  applied_ms = )-?\d+(\n  user = [^\n]*\n  statement = [^\n]+\n  outcome = applied\n  steps = \[[^\n]*\]$)`, `${1}<time-ms>${2}`},
 	} {
 		output = regexp.MustCompile(rule.pattern).ReplaceAllString(output, rule.replacement)
 	}
@@ -85,14 +85,20 @@ func TestDocExampleMarkers(t *testing.T) {
 
 func TestDocOutputNormalization(t *testing.T) {
 	epoch := "0123456789abcdef0123456789abcdef"
-	source := "start " + epoch + ":2\nchange revision 3 time_ms 123 user admin\n1) name = step, applied_ms = 456, user = admin\n"
-	want := "start <epoch>:2\nchange revision 3 time_ms <time-ms> user admin\n1) name = step, applied_ms = <time-ms>, user = admin"
+	source := "start " + epoch + ":2\nchange revision 3 time_ms 123 user admin\n"
+	want := "start <epoch>:2\nchange revision 3 time_ms <time-ms> user admin"
 	if got := normalizeDocOutput(source); got != want {
 		t.Fatalf("normalized: %q; want %q", got, want)
 	}
 	data := "kind = 42\nname = '" + epoch + "'\nname = 'time_ms 123'\nversion = 2\n"
 	if got := normalizeDocOutput(data); got != strings.TrimSuffix(data, "\n") {
 		t.Fatalf("changed data values: %q", got)
+	}
+	const statement = "ALTER TABLE w ADD COLUMN note text(32) DEFAULT 'applied_ms = 456'"
+	migration := "1)\n  name = step\n  applied_ms = 456\n  user = admin\n  statement = " + statement + "\n  outcome = applied\n  steps = [" + statement + "]"
+	want = strings.Replace(migration, "\n  applied_ms = 456\n", "\n  applied_ms = <time-ms>\n", 1)
+	if got := normalizeDocOutput(migration + "\n"); got != want {
+		t.Fatalf("migration time normalization: %q; want %q", got, want)
 	}
 	chunk := "version = 7\nschema_version = 3\ncommit_time_ms = 123\npresent = 1 of 8 blocks\nblock 1 1 1\n  commit_time_ms = 456\n"
 	if got := normalizeDocOutput(chunk); got != strings.TrimSuffix(strings.Replace(chunk, "commit_time_ms = 123", "commit_time_ms = <time-ms>", 1), "\n") {
@@ -108,7 +114,11 @@ func TestDocOutputNormalization(t *testing.T) {
 	if got := normalizeDocOutput(strings.ReplaceAll(scan, "\n", "\r\n")); got != normalizeDocOutput(scan) {
 		t.Fatalf("scan CRLF normalization: %q", got)
 	}
-	for _, unchanged := range []string{"commit_time_ms = 123\n", "epoch = " + epoch + "\n", strings.Replace(chunk, "present = 1 of 8 blocks", "present = '1 of 8 blocks'", 1)} {
+	for _, unchanged := range []string{
+		"commit_time_ms = 123\n", "epoch = " + epoch + "\n", "  applied_ms = 456\n",
+		strings.Replace(chunk, "present = 1 of 8 blocks", "present = '1 of 8 blocks'", 1),
+		strings.Replace(migration, "\n  outcome = applied", "", 1),
+	} {
 		if got := normalizeDocOutput(unchanged); got != strings.TrimSuffix(unchanged, "\n") {
 			t.Fatalf("changed user data: %q", got)
 		}

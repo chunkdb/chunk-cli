@@ -31,8 +31,13 @@ func TestStatementReplyWire(t *testing.T) {
 			"requires_channel_binding", "#t\r\n", "verifiers", ":2\r\n", "grants", grants,
 			"server_rights", "*1\r\n"+watchWireBulk("MONITOR"))
 	}
+	const firstStep = "ALTER TABLE w ADD COLUMN a u8"
+	const secondStep = "ALTER TABLE w ADD COLUMN b u8"
+	const migrationStatement = firstStep + "; " + secondStep
 	migration := func(user string) string {
-		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", user, "statement", watchWireBulk("ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8"))
+		return "*1\r\n" + watchWireMap("name", watchWireBulk("a"), "applied_ms", ":123\r\n", "user", user,
+			"statement", watchWireBulk(migrationStatement), "outcome", watchWireBulk("applied"),
+			"steps", "*2\r\n"+watchWireBulk(firstStep)+watchWireBulk(secondStep))
 	}
 	scan := func(row, cursor string) string {
 		return watchWireMap("chunks", "*1\r\n"+row, "more", "#t\r\n", "after", cursor,
@@ -52,8 +57,10 @@ func TestStatementReplyWire(t *testing.T) {
 		{"CANCEL 0", watchWireMap("cancelled", "#f\r\n"), "cancelled = false\n", "{\"cancelled\":false}\n", watchWireMap("cancelled", ":0\r\n"), "invalid or missing cancelled"},
 		{"KILL CONNECTION 0", watchWireMap("killed", "#f\r\n"), "killed = false\n", "{\"killed\":false}\n", watchWireMap("killed", "#f\r\n", "killed", "#t\r\n"), "duplicate killed"},
 		{"MIGRATE 'a' DROP TABLE w", "+skipped\r\n", "skipped\n", "\"skipped\"\n", "+OK\r\n", "expected applied or skipped"},
-		{"SHOW MIGRATIONS", migration(null), "1) name = a, applied_ms = 123, user = NULL, statement = ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8\n",
-			`[{"name":"a","applied_ms":123,"user":null,"statement":"ALTER TABLE w ADD COLUMN a u8; ALTER TABLE w ADD COLUMN b u8"}]` + "\n", migration(":0\r\n"), "invalid or missing user"},
+		{"SHOW MIGRATIONS", migration(null),
+			"1)\n  name = a\n  applied_ms = 123\n  user = NULL\n  statement = " + migrationStatement + "\n  outcome = applied\n  steps = [" + firstStep + ", " + secondStep + "]\n",
+			`[{"name":"a","applied_ms":123,"user":null,"statement":"` + migrationStatement + `","outcome":"applied","steps":["` + firstStep + `","` + secondStep + `"]}]` + "\n",
+			migration(":0\r\n"), "invalid or missing user"},
 		{"SHOW CONNECTIONS", connection(progress), "1)\n  id = 9007199254740992\n  user = NULL\n  peer = peer\n  state = running\n  statement = RESTORE TABLE\n  progress:\n    files_done = 1\n    files_total = 2\n    bytes_done = 3\n    bytes_total = 4\n",
 			`[{"id":"9007199254740992","user":null,"peer":"peer","state":"running","statement":"RESTORE TABLE","progress":{"files_done":1,"files_total":2,"bytes_done":3,"bytes_total":4}}]` + "\n",
 			connection(watchWireMap("files_done", ":1\r\n")), "invalid or missing files_total"},

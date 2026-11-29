@@ -111,7 +111,7 @@ The CLI refuses to decode rows when returned schema metadata differs from its fe
 
 `SHOW TABLES` lists visible table names, including fenced tables. `SHOW USERS` lists users with their flags, verifier count, grants and server rights. `SHOW CONNECTIONS` lists connection IDs, users, peers, states, statements and copy progress. User, statement and progress can be null. `CANCEL` and `KILL CONNECTION` return the booleans `cancelled` and `killed`.
 `SHOW METRICS` prints Prometheus text or a single JSON string. `--out` saves the metrics text to a file.
-`SHOW MIGRATIONS` and `migrations` show the statement, application time and applying user for each visible migration. The user is null for callers without `MANAGES USERS`.
+`SHOW MIGRATIONS` and `migrations` show the name, application time, applying user, full statement, outcome and ordered steps for each visible migration. The user is null for authenticated callers without `MANAGES USERS`.
 One migration can contain up to 64 semicolon-separated steps. Its history entry contains the whole unit. See [Migrations](MIGRATIONS.md).
 `APPLY $1` takes one raw RESP3 replication or progress push in an `--in` file. It prints `applied` or `skipped`, including as a JSON string with `--json`. The server finds the follower by the push's epoch and checks REPLICATION rights and the push's contents.
 
