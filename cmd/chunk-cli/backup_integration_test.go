@@ -62,3 +62,27 @@ func TestCLIBackupStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCLIBackupStream(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (n u8) CHUNK 2 x 2")
+	s.ok(t, "SET BLOCK 0 0 IN world n = 7")
+	target := filepath.Join(t.TempDir(), "backup.ckst")
+	var reply struct {
+		File                 string
+		Bytes, Tables, Files uint64
+	}
+	got := s.ok(t, "--json", "backup", "--stream", target)
+	if err := json.Unmarshal([]byte(got), &reply); err != nil || reply.File != target || reply.Tables != 1 || reply.Files == 0 {
+		t.Fatal(got, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || uint64(len(data)) != reply.Bytes || len(data) < 32 ||
+		string(data[:4]) != "CKST" || string(data[len(data)-8:len(data)-4]) != "CKBE" {
+		t.Fatal("archive framing", reply, err)
+	}
+	code, out, stderr := s.cli(t, "--out "+target+" BACKUP STREAM\nPING\nquit\n", "shell")
+	if code != 0 || stderr != "" || !strings.Contains(out, "chunk> wrote ") || !strings.Contains(out, "chunk> PONG\n") {
+		t.Fatal(code, out, stderr)
+	}
+}

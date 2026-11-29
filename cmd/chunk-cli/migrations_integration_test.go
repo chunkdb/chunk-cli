@@ -134,3 +134,31 @@ func TestCLIMigrationsRedactsUser(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIMigrationUnit(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (n u8) CHUNK 2 x 2")
+	const first = "ALTER TABLE world ADD COLUMN label text(16) NULL"
+	const second = "ALTER TABLE world ADD COLUMN rank u8"
+	bad := migrationFile(t, "-- migrate: columns\n"+first+";\n"+first+"\n")
+	code, out, stderr := s.cli(t, "", "migrate", bad)
+	if code != 1 || out != "" || !strings.Contains(stderr, "migration \"columns\"") {
+		t.Fatal(code, out, stderr)
+	}
+	if strings.Contains(s.ok(t, "DESCRIBE world"), "label") || s.ok(t, "--json", "migrations") != "[]\n" {
+		t.Fatal("refused unit changed the schema or ledger")
+	}
+	good := migrationFile(t, "-- migrate: columns\n"+first+";\n"+second+"\n")
+	if got := s.ok(t, "migrate", good); got != "columns applied\n" {
+		t.Fatal(got)
+	}
+	if got := s.ok(t, "migrate", good); got != "columns skipped\n" {
+		t.Fatal(got)
+	}
+	var records []struct{ Name, Statement string }
+	got := s.ok(t, "--json", "migrations")
+	if err := json.Unmarshal([]byte(got), &records); err != nil || len(records) != 1 || records[0].Name != "columns" ||
+		records[0].Statement != first+"; "+second {
+		t.Fatal(got, err)
+	}
+}

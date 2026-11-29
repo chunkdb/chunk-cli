@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -170,5 +171,78 @@ func TestColumnDefaultAcceptsRoundTripFloat32(t *testing.T) {
 	column.Default.Text = "1e39"
 	if err := validateColumnDefaults("DESCRIBE", []chunkclient.Column{column}); err == nil {
 		t.Fatal("accepted finite f32 overflow")
+	}
+}
+
+func TestApplyReplyWire(t *testing.T) {
+	const payload = ">3\r\n$8\r\nprogress\r\n$32\r\n" + watchEpoch + "\r\n:8\r\n"
+	file := migrationFile(t, payload)
+	for _, tc := range []struct {
+		reply, want string
+		json        bool
+	}{
+		{"+applied\r\n", "applied\n", false},
+		{"+skipped\r\n", "\"skipped\"\n", true},
+		{"+OK\r\n", "", true},
+	} {
+		// Each bulk body is the original push, including its final CRLF.
+		lines := strings.Split(payload, "\r\n")
+		commands := append([]string{"APPLY $1", fmt.Sprintf("$%d", len(payload))}, lines...)
+		replies := make([]string, len(commands))
+		replies[len(replies)-1] = tc.reply
+		uri, done := fakeMigrationServer(t, commands, replies)
+		args := []string{"--uri", uri, "--in", file}
+		if tc.json {
+			args = append(args, "--json")
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "APPLY $1"), strings.NewReader(""), &stdout, &stderr)
+		waitSlotServer(t, done)
+		if stdout.String() != tc.want || tc.want != "" && (code != 0 || stderr.Len() != 0) ||
+			tc.want == "" && (code != 1 || !strings.Contains(stderr.String(), "APPLY: expected applied or skipped")) {
+			t.Fatal(code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestFrozenStatusWire(t *testing.T) {
+	flags := []string{"enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n"}
+	reason := "its slots' durable frontier stopped because storage failed"
+	table := watchWireMap(append([]string{"name", watchWireBulk("world"), "state", watchWireBulk("frozen"), "reason", watchWireBulk(reason)}, flags...)...)
+	wire := watchWireMap("directory", watchWireMap(flags...), "tables", "*1\r\n"+table, "activation_pending", "#f\r\n")
+	for _, json := range []bool{false, true} {
+		uri, done := fakeMigrationServer(t, []string{"SHOW STATUS"}, []string{wire})
+		args := []string{"--uri", uri}
+		want := "state = frozen\n    reason = " + reason
+		if json {
+			args = append(args, "--json")
+			want = `"state":"frozen","reason":"` + reason + `"`
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "SHOW STATUS"), strings.NewReader(""), &stdout, &stderr)
+		waitSlotServer(t, done)
+		if code != 0 || !strings.Contains(stdout.String(), want) || stderr.Len() != 0 {
+			t.Fatal(code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestPublishReplyForms(t *testing.T) {
+	for _, statement := range []string{
+		"SET BLOCK 0 0 IN world n = 1 RETURNING NEW n PUBLISH 'events' $1",
+		"DELETE BLOCK 0 0 FROM world RETURNING OLD n PUBLISH 'events' x'00'",
+	} {
+		info := classify(statement)
+		if info.kind != statementReturning || strings.Join(info.columns, ",") != "n" {
+			t.Fatal(statement, info)
+		}
+	}
+	for _, statement := range []string{
+		"SET CHUNK -1 0 IN world COLUMNS n $1 IF ABSENT PUBLISH 'events' $2",
+		"SET CHUNK -1 0 IN world COLUMNS n $1PUBLISH'events'$2",
+	} {
+		if shape, ok := rawChunkShapeOf(statement); !ok || shape.table != "world" || strings.Join(shape.columns, ",") != "n" {
+			t.Fatal(statement, shape, ok)
+		}
 	}
 }

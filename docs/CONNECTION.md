@@ -10,6 +10,8 @@ export CHUNKDB_URI=chunk://admin@127.0.0.1:4242/
 export CHUNKDB_PASSWORD='your-admin-password'
 ```
 
+For a fresh Docker quick-start server, use the `Generated password` from `docker logs chunkdb-quickstart`.
+
 2. Check the connection.
 
 ```sh docs-check-shell

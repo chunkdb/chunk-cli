@@ -150,7 +150,7 @@ A refused NULL export leaves an existing output file unchanged.
 
 ## Examples
 
-Use the connection variables from the [README](../README.md) and an unused `world` table name.
+Set the variables in [Connection](CONNECTION.md) and use an unused `world` table name.
 
 ```sh docs-check-shell
 chunk-cli --uri "$CHUNKDB_URI" "CREATE TABLE world (kind u8, name text(16) NULL) CHUNK 2 x 2"

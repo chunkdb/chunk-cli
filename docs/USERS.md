@@ -1,7 +1,7 @@
 # Give a user read access
 
 Create a user and grant access to one table.
-You need a login with `MANAGES USERS` and the connection variables from the [README](../README.md).
+Set the variables in [Connection](CONNECTION.md) with a login that has `MANAGES USERS`.
 Use unused `world` and `bot` names.
 
 1. Create the table and the user's password file.

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -502,4 +503,36 @@ func TestCLIWatchSingleWorker(t *testing.T) {
 		t.Fatal(row)
 	}
 	trace.stop(t, p, revision, 1)
+}
+
+func TestCLIPublishMessages(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (kind u8) CHUNK 2 x 2")
+	change := startWatchProcess(t, s.uri, "--json")
+	chunks := startWatchProcess(t, s.uri, "--json", "--chunks")
+	for _, watch := range []*watchProcess{change, chunks} {
+		if line := watch.line(t); !strings.Contains(line, `"type":"start"`) {
+			t.Fatal(line)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "message.bin")
+	if err := os.WriteFile(file, []byte{0, 255}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := s.ok(t, "--json", "--in", file, "SET BLOCK 0 0 IN world kind = 1 RETURNING NEW kind PUBLISH 'world.updated' $1")
+	if !strings.Contains(out, `"rows":[{"x":0,"y":0,"kind":1}]`) {
+		t.Fatal(out)
+	}
+	for kind, watch := range map[string]*watchProcess{"change": change, "chunks": chunks} {
+		for {
+			line := watch.line(t)
+			if strings.Contains(line, `"type":"`+kind+`"`) {
+				if !strings.Contains(line, `"messages":[{"channel":"world.updated","message":"00ff"}]`) {
+					t.Fatal(line)
+				}
+				break
+			}
+		}
+		watch.interrupt(t)
+	}
 }

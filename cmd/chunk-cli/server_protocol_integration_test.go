@@ -11,8 +11,7 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
 )
 
-// These tests require the complete A1–A9/G7 server, rather than an older
-// production binary that happens to pass the existing integration tests.
+// The server must advertise protocol_foundation and read_metadata.
 func TestFoundationServerContract(t *testing.T) {
 	for _, tls := range []bool{false, true} {
 		t.Run(fmt.Sprintf("TLS=%t", tls), func(t *testing.T) {

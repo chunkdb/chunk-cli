@@ -2,7 +2,7 @@
 
 Request a backup as a user with `BACKUP` or `MANAGES USERS`.
 For BACKUP TO, the server must have a backup directory configured, and the destination name must be unused or empty.
-Use the connection variables from the [README](../README.md) and an unused `world` table name.
+Set the variables in [Connection](CONNECTION.md) and use an unused `world` table name.
 
 1. Store a block and ask the server to copy its data.
 

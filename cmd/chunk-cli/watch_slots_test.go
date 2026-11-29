@@ -445,3 +445,37 @@ func TestWatchCancelReportsFinalWriteError(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiAreaSlotWire(t *testing.T) {
+	const null = "_\r\n"
+	const first = "*4\r\n:-1\r\n:0\r\n:0\r\n:0\r\n"
+	const second = "*4\r\n:3\r\n:3\r\n:3\r\n:3\r\n"
+	for _, tc := range []struct {
+		json  bool
+		areas string
+		want  string
+		exit  int
+	}{
+		{false, first + second, "area = NULL\n    areas:\n      1) [-1, 0, 0, 0]\n      2) [3, 3, 3, 3]", 0},
+		{true, first + second, `"area":null,"areas":[[-1,0,0,0],[3,3,3,3]]`, 0},
+		{true, first + "*2\r\n:3\r\n:3\r\n", "invalid", 1},
+		{false, second + first, "unordered area bounds", 1},
+	} {
+		filters := watchWireMap("area", null, "areas", "*2\r\n"+tc.areas, "column_ids", null, "columns", null,
+			"no_before", "#f\r\n", "chunks", "#f\r\n")
+		slot := watchWireMap("table", watchWireBulk("world"), "name", watchWireBulk("consumer"), "epoch", watchWireBulk(watchEpoch),
+			"acked", ":0\r\n", "retained_bytes", ":0\r\n", "lost", "#f\r\n", "filters", filters)
+		uri, done := fakeMigrationServer(t, []string{"SHOW SLOTS ON world"}, []string{"*1\r\n" + slot})
+		args := []string{"--uri", uri}
+		if tc.json {
+			args = append(args, "--json")
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "SHOW SLOTS ON world"), strings.NewReader(""), &stdout, &stderr)
+		waitSlotServer(t, done)
+		if code != tc.exit || code == 0 && (!strings.Contains(stdout.String(), tc.want) || stderr.Len() != 0) ||
+			code != 0 && (!strings.Contains(stderr.String(), tc.want) || stdout.Len() != 0) {
+			t.Fatal(code, stdout.String(), stderr.String())
+		}
+	}
+}

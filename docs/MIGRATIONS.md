@@ -1,7 +1,7 @@
 # Apply named schema changes
 
 A migration is a named unit of one or more schema or rights changes that the server applies once.
-Use the connection variables from the [README](../README.md) and an unused `inventory` table name.
+Set the variables in [Connection](CONNECTION.md) and use an unused `inventory` table name.
 
 1. Give each unit a name. Separate statements in a multi-step unit with semicolons.
 
