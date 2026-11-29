@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -222,11 +223,11 @@ func TestMultiAddressReplicationWatchExplainsMissingDiscoveryGrant(t *testing.T)
 
 func TestMultiAddressFailureKeepsTheWriteOutcome(t *testing.T) {
 	for _, tc := range []struct {
-		name, reply, diagnostic string
-		exit                    int
+		name, reply, code, class, reason string
+		exit                             int
 	}{
-		{"follower", "-ERR INVALID_ARGUMENT reason=follower write refused\r\n", `"reason":"follower"`, 1},
-		{"connection_lost", "", `"class":"unknown_outcome"`, 5},
+		{"follower", "-ERR INVALID_ARGUMENT reason=follower write refused\r\n", "INVALID_ARGUMENT", "fatal", "follower", 1},
+		{"connection_lost", "", "CLIENT_ERROR", "unknown_outcome", "", 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, shell := range []bool{false, true} {
@@ -247,7 +248,17 @@ func TestMultiAddressFailureKeepsTheWriteOutcome(t *testing.T) {
 				var out, failure bytes.Buffer
 				exit := run([]string{"--uri", multiURI(first, second), "--table", "world", "--json", command},
 					strings.NewReader(input), &out, &failure)
-				if exit != expectedExit || strings.Count(failure.String(), tc.diagnostic) != 1 ||
+				var diagnostic struct {
+					Error struct {
+						Code, Class, Reason string
+						Keys                map[string]string
+					}
+				}
+				if err := json.Unmarshal(failure.Bytes(), &diagnostic); err != nil {
+					t.Fatalf("shell=%t expected one JSON diagnostic, got %q: %v", shell, failure.String(), err)
+				}
+				if exit != expectedExit || diagnostic.Error.Code != tc.code || diagnostic.Error.Class != tc.class ||
+					diagnostic.Error.Reason != tc.reason || diagnostic.Error.Keys["reason"] != tc.reason ||
 					shell && !strings.Contains(out.String(), "chunk> 9\n") || !shell && out.Len() != 0 {
 					t.Fatalf("shell=%t exit=%d stdout=%q stderr=%q", shell, exit, out.String(), failure.String())
 				}
