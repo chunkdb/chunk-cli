@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,5 +36,21 @@ func TestBudgetErrorWire(t *testing.T) {
 				t.Fatal(code, stdout.String(), stderr.String())
 			}
 		}
+	}
+}
+
+func TestParameterFrameDeadlineWire(t *testing.T) {
+	const statement = "SET BLOCK 0 0 IN world n = 1 PUBLISH 'orders' $1"
+	const wire = "-ERR PROTOCOL reason=protocol incomplete parameter frame\r\n"
+	message := filepath.Join(t.TempDir(), "message.bin")
+	if err := os.WriteFile(message, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uri, done := retryFixture(t, [][]retryExchange{{{statement, ""}, {"$1", ""}, {"x", wire}}})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--json", "--in", message, statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), `"code":"PROTOCOL","class":"fatal","reason":"protocol"`) {
+		t.Fatal(code, out.String(), failure.String())
 	}
 }

@@ -28,12 +28,13 @@ func TestCLIServerStatementFields(t *testing.T) {
 	}
 
 	s.ok(t, "SET BLOCK 0 0 IN units hp = 5")
+	s.ok(t, "SET BLOCK 0 1 IN units hp = 0, max_hp = NULL")
 	s.ok(t, "CREATE SLOT 'consumer' ON units")
 	var stats map[string]any
 	if err := json.Unmarshal([]byte(s.ok(t, "--json", "SHOW TABLE STATS units")), &stats); err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]float64{"dims": 2, "chunks": 1, "tombstones": 0, "slots": 1, "watches": 0} {
+	for key, want := range map[string]float64{"dims": 2, "chunks": 1, "present_blocks": 2, "tombstones": 0, "slots": 1, "watches": 0} {
 		if stats[key] != want {
 			t.Fatalf("SHOW TABLE STATS %s = %v, want %v: %v", key, stats[key], want, stats)
 		}
@@ -42,7 +43,7 @@ func TestCLIServerStatementFields(t *testing.T) {
 		t.Fatalf("SHOW TABLE STATS files: %v", stats)
 	}
 	out = s.ok(t, "SHOW TABLE STATS units")
-	if !strings.HasPrefix(out, "epoch = ") || !strings.Contains(out, "\nchunks = 1\n") || !strings.Contains(out, "\nslots = 1\n") {
+	if !strings.HasPrefix(out, "epoch = ") || !strings.Contains(out, "\nchunks = 1\npresent_blocks = 2\n") || !strings.Contains(out, "\nslots = 1\n") {
 		t.Fatalf("SHOW TABLE STATS: %q", out)
 	}
 }

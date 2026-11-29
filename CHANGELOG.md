@@ -7,6 +7,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Changed
+- Validate and display `present_blocks` in SHOW TABLE STATS and saved channel filters in SHOW SLOTS and WATCH CATALOG. Part of chunkdb/chunkdb#151.
 - Stream single-table replication events with `watch --replication`, preserving exact row bytes and chunk forms as hex. Report whether a catalog snapshot includes every table identity. Part of chunkdb/chunkdb#151.
 - Select durable slot partitions with `watch --partition` and validate per-partition acknowledgement details in `SHOW SLOTS`. Part of chunkdb/chunkdb#151.
 - Validate WAL archive status, table byte counters, migration unit history and damage reports from `CHECK TABLE` and `BACKUP TO ... SKIP DAMAGED`. Print `DEFAULT COMMIT_TIME` in table descriptions and accept it in watch schemas. Part of chunkdb/chunkdb#151.
@@ -34,6 +35,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Validate statement replies in text and JSON, including aggregate results, scan pages, user and connection listings, catalog records, backups, and restores. The shell help lists all statements and their CLI forms. Part of chunkdb/chunkdb#151.
 
 ### Documentation
+- Show how to read several tables at one transaction snapshot, explain when independent block edits can commit, and document immediate slot takeover and common backup cuts. Part of chunkdb/chunkdb#151.
 - Follow the server's rights and statements: BACKUP TO takes `BACKUP` or `MANAGES USERS` and RESTORE TABLE restores one table online, `migrations` lists the records within your rights, transactions list every statement they allow, and the shell rolls back a conflict itself. Part of chunkdb/chunkdb#151.
 - CONNECTION.md says `statement_timeout_ms` is applied, COMMANDS.md says `--uri` defaults to `chunk://127.0.0.1:4242/`, and the watch synopsis lists `--columns`, `--no-before`, `--chunks`, `--takeover`, `--ack-timeout-ms` and `--no-reconnect`. Part of #45.
 - Add a checked AGGREGATE example with a BY CHUNK JSON reply to the command reference. Part of chunkdb/chunkdb#151.
@@ -48,6 +50,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Typed chunk forms carry schema versions; users authenticate with passwords through SCRAM-SHA-256.
 
 ### Fixed
+- Update the checked SHOW SLOTS transcript for the server's `filters.channels` field. Part of chunkdb/chunkdb#151.
 - A connection lost or timed out after a statement was sent exits 5, the `unknown_outcome` status, and `--json` reports class `unknown_outcome`, since the statement may have applied; inside a transaction only `COMMIT` does, because the server rolls back the statements before it. A lost login still exits 1. Part of #45.
 - Transaction-file retries wait the error's `retry_after_ms`, at most 10 seconds, when it has one, and `reread` errors (`VERSION_MISMATCH`, `CONDITION_FAILED`, `SCHEMA_MISMATCH`) are not retried, since the same statements fail the same way. Part of #45.
 - A watch reconnect never sends `TAKEOVER`: only the first attach takes the slot over when `--takeover` is given, and `SLOT_BUSY` on a reconnect ends the watch with that error. Part of #45.
@@ -67,6 +70,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Accept redacted migration users, decode SCAN CHUNKS WITH DATA when projection, cursor, or limit clauses follow WITH DATA, and print binary schema defaults by column type in JSON. Part of chunkdb/chunkdb#151.
 
 ### Added
+- Filter a table watch by published message channel with repeatable `watch --channel <name>` flags. Part of chunkdb/chunkdb#151.
 - Retry transaction files on known retryable errors and resume watches after connection loss, with bounded backoff and flags to disable retries or reconnection (#25).
 - Table examples start from an empty server catalog; DESCRIBE includes per-table feed and durable-slot limits. (#6).
 - `examples/world.sh` creates and fills a typed table, reads an area and watches an update; its integration test runs the script against a server

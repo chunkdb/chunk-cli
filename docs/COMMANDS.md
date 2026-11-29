@@ -8,7 +8,7 @@ chunk-cli [options] <CQL statement>
 chunk-cli [options] shell
 chunk-cli [options] transaction <file>
 chunk-cli [options] watch [<table>] [--slot name] [--partition p[,p...]] [--ack-every n] [--area cx0,cy0[,cz0],cx1,cy1[,cz1]] [--after epoch:revision]
-          [--area-input] [--columns a,b] [--no-before] [--chunks] [--takeover] [--ack-timeout-ms ms] [--no-reconnect] [--json]
+          [--area-input] [--columns a,b] [--channel name ...] [--no-before] [--chunks] [--takeover] [--ack-timeout-ms ms] [--no-reconnect] [--json]
 chunk-cli [options] watch [<table>] --replication [--after epoch:revision] [--no-reconnect] [--json]
 chunk-cli [options] watch --catalog [--after epoch:revision] [--no-reconnect] [--json]
 chunk-cli [options] backup --stream <file>
@@ -320,8 +320,9 @@ State `frozen` identifies a fenced table whose durable slot frontier stopped. Th
 It requires `MONITOR` or `ADMIN` on `*`.
 When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
 `ENABLE FEATURE '<name>'` explicitly enables a registered feature for the directory and its affected tables; it requires `ADMIN` on `*`, and activation can change which server versions can open the data.
-`SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
-The memory counters are `cache_bytes` for loaded chunks, `history_bytes` for retained transaction state and `feed_bytes` for live feed memory. `open_transactions` counts transactions using the table. The disk breakdown reports `image_bytes`, `wal_bytes`, `archive_bytes` for the table's feed files and `index_bytes` for its coordinate inventory.
+`SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `present_blocks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
+`present_blocks` counts occupied block positions, including those with zero or NULL values. The server publishes the chunk and present-block counts together when a transaction commits.
+The memory counters are `cache_bytes` for loaded chunks, `history_bytes` for retained transaction state and `feed_bytes` for live feed memory. `open_transactions` counts registered snapshots for the table, including transactions that have yet to read it. The disk breakdown reports `image_bytes`, `wal_bytes`, `archive_bytes` for the table's feed files and `index_bytes` for its coordinate index, including per-chunk counts.
 
 ## Statements
 
@@ -336,11 +337,11 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | CHECK TABLE | Statement. See [Check for damaged chunks](BACKUP.md#check-for-damaged-chunks). |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
 | BEGIN [READ ONLY], COMMIT, ROLLBACK | Shell lines. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
-| WATCH, ACK, UNWATCH | `watch <table>` starts the stream, sends ACK for a slot and sends UNWATCH on Ctrl-C. See [Feed](FEED.md). |
+| WATCH, ACK, UNWATCH | `watch <table>` starts the stream, sends ACK for a slot and sends UNWATCH on Ctrl-C. Repeat `--channel <name>` to filter by message channel. See [Feed](FEED.md). |
 | WATCH AREA | `watch <table> --area-input` reads replacement statements from stdin. See [Feed](FEED.md#replace-the-watched-areas). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
-| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses and an optional PARTITIONS count. |
+| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses, an optional PARTITIONS count and a CHANNEL list. |
 | APPLY | `chunk-cli --in push.resp 'APPLY $1'` |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |
 | PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], RESTORE TABLE, RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement. Ctrl-C sends CANCEL for a running one-shot statement. See [Backup](BACKUP.md). |

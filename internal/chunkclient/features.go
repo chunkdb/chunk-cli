@@ -1,11 +1,23 @@
 package chunkclient
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 )
+
+// MaxFeedChannels is the maximum number of names in a CHANNEL clause.
+const MaxFeedChannels = 64
+
+var feedChannel = regexp.MustCompile(`^[a-z_][a-z0-9_.]{0,62}$`)
+
+// ValidFeedChannel reports whether name is a valid PUBLISH or CHANNEL name.
+func ValidFeedChannel(name []byte) bool {
+	return feedChannel.Match(name)
+}
 
 // ValidateStatus checks known fields without rejecting extension keys/bits.
 func ValidateStatus(reply Value) error {
@@ -128,7 +140,7 @@ func ValidateTableStats(reply Value) error {
 			return fmt.Errorf("SHOW TABLE STATS: invalid %s", key)
 		}
 	}
-	for _, key := range []string{"cache_bytes", "history_bytes", "open_transactions", "image_bytes", "wal_bytes", "archive_bytes", "index_bytes", "feed_bytes"} {
+	for _, key := range []string{"present_blocks", "cache_bytes", "history_bytes", "open_transactions", "image_bytes", "wal_bytes", "archive_bytes", "index_bytes", "feed_bytes"} {
 		if value, found := reply.Lookup(key); found {
 			if _, err := value.Uint64(); err != nil {
 				return fmt.Errorf("SHOW TABLE STATS: invalid %s", key)
@@ -279,6 +291,18 @@ func validateSlotFilters(statement string, filters Value) error {
 	if areas, found := filters.Lookup("areas"); found {
 		if err := validateSlotAreas(statement, single, areas); err != nil {
 			return err
+		}
+	}
+	if channels, found := filters.Lookup("channels"); found && channels.Kind != KindNull {
+		if channels.Kind != KindArray || len(channels.Items) == 0 || len(channels.Items) > MaxFeedChannels {
+			return fmt.Errorf("%s: invalid channels", statement)
+		}
+		var previous []byte
+		for _, channel := range channels.Items {
+			if channel.Kind != KindBulk || !ValidFeedChannel(channel.Bulk) || bytes.Compare(previous, channel.Bulk) >= 0 {
+				return fmt.Errorf("%s: invalid or unordered channel names", statement)
+			}
+			previous = channel.Bulk
 		}
 	}
 	columns, cFound := filters.Lookup("columns")

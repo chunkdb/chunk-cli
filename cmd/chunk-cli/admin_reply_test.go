@@ -47,18 +47,28 @@ func TestDamageReportWire(t *testing.T) {
 	checkBadAdminReply(t, statement, watchWireMap(append(backup, "skipped", "*1\r\n"+watchWireMap(damage...))...), "invalid or missing table")
 }
 
-func TestTableByteStatsWire(t *testing.T) {
-	stats := func(cacheBytes string) string {
+func TestRestoreMissingBackupWire(t *testing.T) {
+	const statement = "RESTORE TABLE world FROM 'missing' AS restored"
+	const wire = "-ERR INVALID_ARGUMENT reason=invalid_argument backup 'missing' does not exist under --backup-dir\r\n"
+	checkBadAdminReply(t, statement, wire, `"code":"INVALID_ARGUMENT","class":"fatal","reason":"invalid_argument"`)
+}
+
+func TestTableStatsWire(t *testing.T) {
+	stats := func(presentBlocks, cacheBytes string) string {
 		return watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", "_\r\n", "dims", ":2\r\n",
-			"chunks", ":1\r\n", "tombstones", ":0\r\n", "retained_deletion_floor", ":0\r\n", "loaded_chunks", ":1\r\n",
+			"chunks", ":1\r\n", "present_blocks", presentBlocks, "tombstones", ":0\r\n", "retained_deletion_floor", ":0\r\n", "loaded_chunks", ":1\r\n",
 			"cache_bytes", cacheBytes, "history_bytes", ":3\r\n", "open_transactions", ":1\r\n", "files", ":7\r\n",
 			"disk_bytes", ":180\r\n", "image_bytes", ":50\r\n", "wal_bytes", ":40\r\n",
 			"archive_bytes", ":30\r\n", "index_bytes", ":20\r\n", "slots", ":0\r\n", "watches", ":0\r\n", "feed_bytes", ":2\r\n")
 	}
 	const statement = "SHOW TABLE STATS world"
-	checkAdminReply(t, statement, stats(":9007199254740992\r\n"), "cache_bytes = 9007199254740992",
+	checkAdminReply(t, statement, stats(":4\r\n", ":9007199254740992\r\n"), "cache_bytes = 9007199254740992",
 		`"cache_bytes":"9007199254740992","history_bytes":3,"open_transactions":1,"files":7,"disk_bytes":180,"image_bytes":50,"wal_bytes":40,"archive_bytes":30,"index_bytes":20,"slots":0,"watches":0,"feed_bytes":2`)
-	checkBadAdminReply(t, statement, stats(watchWireBulk("12")), "invalid cache_bytes")
+	checkAdminReply(t, statement, stats(":4\r\n", ":12\r\n"), "present_blocks = 4", `"chunks":1,"present_blocks":4,"tombstones":0`)
+	checkBadAdminReply(t, statement, stats(":4\r\n", watchWireBulk("12")), "invalid cache_bytes")
+	for _, invalid := range []string{":-1\r\n", "_\r\n", watchWireBulk("4")} {
+		checkBadAdminReply(t, statement, stats(invalid, ":12\r\n"), "invalid present_blocks")
+	}
 }
 
 func TestMigrationUnitReplyWire(t *testing.T) {

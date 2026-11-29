@@ -536,3 +536,30 @@ func TestCLIPublishMessages(t *testing.T) {
 		watch.interrupt(t)
 	}
 }
+
+func TestCLIWatchChannels(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE world (kind u8) CHUNK 2 x 2")
+	s.ok(t, "CREATE SLOT 'consumer' ON world CHANNEL 'world.updated', '_audit'")
+	s.failsCode(t, 1, `"code":"INVALID_ARGUMENT","class":"fatal","reason":"slot_filters"`,
+		"watch", "world", "--slot", "consumer", "--channel", "_audit", "--json")
+
+	ordinary := startWatchProcess(t, s.uri, "--channel", "world.updated", "--channel", "_audit", "--json")
+	ordinaryTrace := fixtureStart(t, ordinary, true)
+	slot := startWatchProcess(t, s.uri, "--slot", "consumer", "--json")
+	slotTrace := fixtureStart(t, slot, true)
+	s.ok(t, "SET BLOCK 0 0 IN world kind = 1")
+	s.ok(t, "SET BLOCK 0 0 IN world kind = 2 PUBLISH 'other' x'00'")
+	revision := fixtureVersion(t, s.ok(t, "SET BLOCK 0 0 IN world kind = 3 PUBLISH '_audit' x'00ff'"))
+	for _, watch := range []struct {
+		process *watchProcess
+		trace   *watchFixture
+	}{{ordinary, ordinaryTrace}, {slot, slotTrace}} {
+		line, _ := watch.trace.waitMutation(t, watch.process, "change", revision, 1)
+		if !strings.Contains(line, `"before":{"kind":2},"after":{"kind":3}`) ||
+			!strings.Contains(line, `"messages":[{"channel":"_audit","message":"00ff"}]`) {
+			t.Fatal(line)
+		}
+		watch.trace.stop(t, watch.process, revision, 1)
+	}
+}
