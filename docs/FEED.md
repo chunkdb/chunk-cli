@@ -78,6 +78,8 @@ chunk-cli --uri "$CHUNKDB_URI" "DROP SLOT 'consumer' ON world"
     no_before = false
     chunks = false
   owner = admin
+  partitions:
+    1) partition = 0, acked = 2, attached = false, peer = NULL, last_ack_ms = NULL
 OK
 ```
 
@@ -109,9 +111,9 @@ Omitted watch filters inherit the slot's saved filters; explicit filters must ma
 Changing filters requires a different slot.
 `SHOW SLOTS` includes typed filters, stable column IDs, nullable loss reasons and the owner.
 The `areas` list contains all saved areas in coordinate order and is `NULL` for a whole-table slot. The `area` field holds the bounds when exactly one area is saved and is `NULL` otherwise.
-For an attached watch, `peer` is the client's `[address]:port` as shown by `SHOW CONNECTIONS`, and `last_ack_ms` is the time in milliseconds since the watch's last accepted ACK.
-Both fields are `NULL` when the slot is detached.
-`last_ack_ms` is also `NULL` before the watch's first accepted ACK.
+`partitions` lists each partition's acknowledgement and attachment details. A slot created without `PARTITIONS` has one entry, numbered 0.
+When exactly one watch is attached, `peer` gives its `[address]:port` as shown by `SHOW CONNECTIONS`. Otherwise it is `NULL`.
+`last_ack_ms` is the time in milliseconds since the latest accepted ACK among the attached watches. It is `NULL` until an attached watch has acknowledged a position.
 The server shows `peer` to the watch's user and to clients allowed to list all connections, and returns `NULL` to other viewers.
 The owner is shown to that user, to users who manage users and to everyone on a server started with `--auth none`, and is `NULL` otherwise.
 A renamed column displays its current name; a dropped column retains its ID with a null name and loses the filtered slot.
