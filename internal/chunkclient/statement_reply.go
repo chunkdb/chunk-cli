@@ -168,6 +168,9 @@ func ValidateConnections(reply Value) error {
 			); err != nil {
 				return err
 			}
+			if err := validateIndexProgress(progress); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -261,6 +264,13 @@ func ValidateRestoreTable(reply Value) error {
 	)
 }
 
+func ValidatePromoteTable(reply Value) error {
+	return validateReplyFields("PROMOTE TABLE", reply,
+		replyField{"table", KindBulk, false}, replyField{"epoch", replyEpoch, false},
+		replyField{"parent_epoch", replyEpoch, false}, replyField{"fork_revision", replyUint, false},
+	)
+}
+
 func ValidateMigration(reply Value) error {
 	if reply.Kind != KindSimple || reply.Text != "applied" && reply.Text != "skipped" {
 		return fmt.Errorf("expected applied or skipped simple string")
@@ -347,7 +357,7 @@ func ParseCatalogRecord(kind, action, name string, table, data Value) (*Schema, 
 	}
 	switch kind {
 	case "table":
-		schema, err := parseTableSchema(data, false)
+		schema, err := parseTableMetadata(data, false)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", statement, err)
 		}

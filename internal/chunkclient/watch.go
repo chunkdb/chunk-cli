@@ -1,6 +1,7 @@
 package chunkclient
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -28,6 +29,47 @@ func (c *Client) BeginWatch(statement string) (string, error) {
 		return "", err
 	}
 	return reply.Text, nil
+}
+
+// BeginMemberWatch starts a slot member stream and returns its assignment.
+func (c *Client) BeginMemberWatch(statement string, rejoining bool) (MemberAssignment, error) {
+	reply, err := c.doMemberRequest(statement, rejoining)
+	if err != nil {
+		return MemberAssignment{}, err
+	}
+	assignment, err := parseMemberAssignment(reply)
+	if err != nil {
+		return MemberAssignment{}, err
+	}
+	if err := c.conn.SetDeadline(time.Time{}); err != nil {
+		return MemberAssignment{}, err
+	}
+	return assignment, nil
+}
+
+// DescribeAfterMemberWatch refreshes a projection on the returned socket.
+func (c *Client) DescribeAfterMemberWatch(table string) (*Schema, error) {
+	reply, err := c.doMemberRequest("DESCRIBE "+table, true)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDescribe(reply)
+}
+
+func (c *Client) doMemberRequest(statement string, rejoining bool) (Value, error) {
+	reply, err := c.Do(statement)
+	// An ACK buffered at the rebalance boundary can arrive after the
+	// server has returned this socket to ordinary requests.
+	for rejoining && isEndedWatchAck(err) {
+		reply, err = c.ReadWatch()
+	}
+	return reply, err
+}
+
+func isEndedWatchAck(err error) bool {
+	var server *ServerError
+	return errors.As(err, &server) && server.Code == "INVALID_ARGUMENT" &&
+		server.Keys["reason"] == "invalid_argument" && server.Message == "no slot watch is open"
 }
 
 func WatchPositionMap(reply Value) (string, uint64, error) {
@@ -95,10 +137,23 @@ func UnknownPush(value Value) bool {
 // AckWatch acknowledges a delivered change, chunks or progress frontier. Success has no
 // reply; server errors are returned by ReadWatch. Serialize with EndWatch.
 func (c *Client) AckWatch(revision uint64) error {
+	return c.sendWatchAck("ACK " + strconv.FormatUint(revision, 10) + "\r\n")
+}
+
+// AckMemberWatch acknowledges only the partitions of the current generation.
+func (c *Client) AckMemberWatch(revision uint64, generation string) error {
+	if !validMemberGeneration(generation) {
+		return fmt.Errorf("ACK: invalid watch generation")
+	}
+	return c.sendWatchAck("ACK " + strconv.FormatUint(revision, 10) +
+		" GENERATION '" + strings.ReplaceAll(generation, "'", "''") + "'\r\n")
+}
+
+func (c *Client) sendWatchAck(line string) error {
 	if err := c.conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
 		return err
 	}
-	if _, err := c.writer.WriteString("ACK " + strconv.FormatUint(revision, 10) + "\r\n"); err != nil {
+	if _, err := c.writer.WriteString(line); err != nil {
 		return err
 	}
 	if err := c.writer.Flush(); err != nil {

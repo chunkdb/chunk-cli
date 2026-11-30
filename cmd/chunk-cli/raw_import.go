@@ -28,6 +28,9 @@ type rawChunkShape struct {
 var chunkWritePrefix = regexp.MustCompile(`(?i)^[ \t]*SET[ \t]+CHUNK\b`)
 
 func rawChunkShapeOf(statement string) (rawChunkShape, bool) {
+	if _, offset := writeTagParameter(statement); offset != 0 {
+		statement = statement[:offset]
+	}
 	// Keep chunk-form admission for parameter 1 when PUBLISH adds its own
 	// literal or parameter. The server validates the message clause.
 	if strings.ContainsRune(statement, '\'') && chunkWritePrefix.MatchString(statement) {

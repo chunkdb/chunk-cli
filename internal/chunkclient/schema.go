@@ -32,7 +32,11 @@ type ColumnType struct {
 	Name string
 }
 
-const maxVarBytes = 16 << 20
+const (
+	maxVarBytes = 16 << 20
+	// MaxBlockColumns is the schema's maximum number of block columns.
+	MaxBlockColumns = 1024
+)
 
 // ParseColumnType parses a type as DESCRIBE writes it.
 func ParseColumnType(text string) (ColumnType, error) {
@@ -158,6 +162,8 @@ type Schema struct {
 	columnIndexes map[string]int
 	// Checks are the table's CHECK constraints, in DESCRIBE order.
 	Checks []Check
+	// Indexes are the secondary index definitions of the table.
+	Indexes []Index
 	// Fenced is the reason a fenced table does not serve, or empty.
 	Fenced string
 }
@@ -208,6 +214,25 @@ func (c *Client) Describe(table string) (*Schema, error) {
 // ParseDescribe parses a DESCRIBE reply.
 func ParseDescribe(reply Value) (*Schema, error) {
 	return parseTableSchema(reply, true)
+}
+
+// ParseDescribeMetadata also decodes catalog metadata for display.
+func ParseDescribeMetadata(reply Value) (*Schema, error) {
+	return parseTableMetadata(reply, true)
+}
+
+func parseTableMetadata(reply Value, requireRevision bool) (*Schema, error) {
+	schema, err := parseTableSchema(reply, requireRevision)
+	if err != nil {
+		return nil, err
+	}
+	if indexes, found := reply.Lookup("indexes"); found {
+		schema.Indexes, err = parseIndexes(indexes)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return schema, nil
 }
 
 // Catalog table records share the DESCRIBE shape without its data revision.
@@ -324,7 +349,7 @@ func parseTableSchema(reply Value, requireRevision bool) (*Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(columns.Items) == 0 || len(columns.Items) > 1024 {
+	if len(columns.Items) == 0 || len(columns.Items) > MaxBlockColumns {
 		return nil, errors.New("DESCRIBE: invalid block column count")
 	}
 	ids := map[uint32]bool{}
@@ -408,7 +433,7 @@ func ParseColumn(item Value) (Column, error) {
 }
 
 func ParseColumns(values Value) ([]Column, error) {
-	if values.Kind != KindArray || len(values.Items) > 1024 {
+	if values.Kind != KindArray || len(values.Items) > MaxBlockColumns {
 		return nil, errors.New("expected column array")
 	}
 	columns := make([]Column, 0, len(values.Items))

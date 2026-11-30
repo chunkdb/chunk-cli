@@ -72,6 +72,10 @@ Conditional `IF VERSION` writes and other statements are refused inside a transa
 Earlier relaxed writes used as inputs have their own durability boundary. Run FLUSH WAL after writing those inputs and before BEGIN when they need to survive a crash.
 See [Transactions](https://github.com/chunkdb/chunkdb/blob/main/docs/TRANSACTIONS.md) for snapshot and conflict rules.
 
+## Tag a transaction
+
+In the shell, use `--in tag.bin BEGIN TAG $1` to choose a tag for a read-write transaction. Plain BEGIN captures the session's `default_tag`, if set. Any explicit TAG on a write in that transaction must match the tag chosen at BEGIN, including whether a tag was supplied. BEGIN READ ONLY ignores the default. For a transaction file, set the default with `--hello-option default_tag=...`. See [Tag a write](FEED.md#tag-a-write).
+
 ## Transaction files
 
 Put one CQL statement per line in a file, then run it as one transaction.

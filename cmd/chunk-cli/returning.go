@@ -12,6 +12,10 @@ import (
 // classifyReturning recognizes SET BLOCK and DELETE BLOCK with RETURNING,
 // whose rows are decoded by the table's columns.
 func classifyReturning(tokens []string) statementInfo {
+	// TAG follows the reply-shaping clauses and takes one binary parameter.
+	if end := len(tokens) - 3; end > 5 && tokenIs(tokens, end, "TAG") && tokens[end+1] == "$" {
+		tokens = tokens[:end]
+	}
 	// PUBLISH follows RETURNING. A column named publish is still a column.
 	for i := len(tokens) - 3; i > 5; i-- {
 		if tokenIs(tokens, i, "PUBLISH") && strings.HasPrefix(tokens[i+1], "'") {

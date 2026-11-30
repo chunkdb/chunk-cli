@@ -11,9 +11,9 @@ import (
 
 func TestArchiveStatusWire(t *testing.T) {
 	flags := watchWireMap("enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n")
-	status := func(mode, lastError, revision string) string {
+	status := func(mode, lastError, revision string, extra ...string) string {
 		archive := watchWireMap("mode", watchWireBulk(mode), "last_seal_ms", ":123\r\n", "error", lastError,
-			"staged_bytes", ":9007199254740992\r\n", "tables", "*1\r\n"+watchWireMap("name", watchWireBulk("world"), "revision", revision))
+			"staged_bytes", ":9007199254740992\r\n", "tables", "*1\r\n"+watchWireMap(append([]string{"name", watchWireBulk("world"), "revision", revision}, extra...)...))
 		return watchWireMap("version", watchWireBulk("2.0"), "uptime_ms", ":456\r\n", "read_only", "#f\r\n",
 			"directory", flags, "tables", "*0\r\n", "fenced", "*0\r\n", "activation_pending", "#f\r\n", "archive", archive)
 	}
@@ -23,6 +23,9 @@ func TestArchiveStatusWire(t *testing.T) {
 	checkAdminReply(t, "SHOW STATUS", status("command", watchWireBulk("shipping failed"), ":0\r\n"),
 		"error = shipping failed", `"error":"shipping failed"`)
 	checkBadAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":-1\r\n"), "invalid or missing revision")
+	checkAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":5\r\n", "time_bound_ms", ":124\r\n"),
+		"revision = 5, time_bound_ms = 124", `"revision":5,"time_bound_ms":124`)
+	checkBadAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":5\r\n", "time_bound_ms", "_\r\n"), "invalid time_bound_ms")
 }
 
 func TestDamageReportWire(t *testing.T) {

@@ -97,7 +97,7 @@ func nullableTag(value chunkclient.Value) (any, error) {
 	if value.Kind == chunkclient.KindNull {
 		return nil, nil
 	}
-	if value.Kind != chunkclient.KindBulk || len(value.Bulk) > 256 {
+	if value.Kind != chunkclient.KindBulk || len(value.Bulk) > maxWriteTagBytes {
 		return nil, errors.New("WATCH: invalid tag")
 	}
 	typ := chunkclient.ColumnType{Kind: chunkclient.ColumnBytes}

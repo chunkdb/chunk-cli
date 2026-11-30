@@ -40,6 +40,9 @@ func TestWatchMessagesWire(t *testing.T) {
 				watchOptions{table: "world", statement: tc.statement, json: tc.json, noReconnect: true}, console{}, &stdout)
 			waitSlotServer(t, done)
 			want := "  message inventory.changed: x'00ff'\n"
+			if tc.valid && !tc.json && !strings.Contains(stdout.String(), "  tag = x'00fe'\n") {
+				t.Fatal(stdout.String())
+			}
 			if tc.json {
 				want = `"messages":[{"channel":"inventory.changed","message":"00ff"}]`
 				if tc.valid && !strings.Contains(stdout.String(), `"tag":"00fe","txn":null`) {

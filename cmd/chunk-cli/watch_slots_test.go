@@ -32,7 +32,7 @@ func fakeSlotServer(t *testing.T, stream func(net.Conn, *bufio.Reader) error) (s
 	return fakeWatchServer(t, "WATCH world SLOT 'consumer'", stream)
 }
 
-func fakeWatchServer(t *testing.T, statement string, stream func(net.Conn, *bufio.Reader) error) (string, <-chan error) {
+func fakeWatchServer(t *testing.T, statement string, stream func(net.Conn, *bufio.Reader) error, helloWire ...string) (string, <-chan error) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -54,7 +54,10 @@ func fakeWatchServer(t *testing.T, statement string, stream func(net.Conn, *bufi
 				done <- err
 				return
 			}
-			hello := watchWireMap("protocol", ":3\r\n", "server_version", watchWireBulk("2.0"), "max_line_bytes", ":1048576\r\n", "max_parameters", ":1024\r\n", "max_area_chunks", ":4096\r\n", "max_response_bytes", ":67108864\r\n", "max_scan_limit", ":4096\r\n", "server_signature", "_\r\n")
+			hello := admissionHello()
+			if len(helloWire) != 0 {
+				hello = helloWire[0]
+			}
 			if _, err = io.WriteString(conn, hello); err != nil {
 				done <- err
 				return

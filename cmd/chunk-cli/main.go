@@ -366,6 +366,14 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 			}
 			v = chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: strconv.FormatUint(n, 10)}
 		}
+		if key == "block_value_lookup" {
+			switch value {
+			case "true", "false":
+				v = chunkclient.Value{Kind: chunkclient.KindBool, Bool: value == "true"}
+			default:
+				return errors.New("block_value_lookup needs true or false")
+			}
+		}
 		opts.SessionOptions[key] = v
 		return nil
 	})
@@ -389,14 +397,15 @@ Data
   GET BLOCK, SET BLOCK, DELETE BLOCK, GET CHUNK, SET CHUNK, GET AREA [WHERE],
   GET BLOCKS, AGGREGATE CHUNK|AREA|BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES,
   SHOW TABLE STATS
-  SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH.
+  SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH and TAG $n.
 Tables and migrations
   CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, CHECK TABLE, SWAP TABLES,
+  CREATE INDEX, DROP INDEX, PROMOTE TABLE,
   SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE, MIGRATE, SHOW MIGRATIONS
   MIGRATE separates steps of one unit with semicolons.
   SHOW STATUS prints frozen when a fenced table's durable slot frontier stops.
 Transactions
-  BEGIN [READ ONLY], COMMIT, ROLLBACK
+  BEGIN [READ ONLY | TAG $1], COMMIT, ROLLBACK
   The chunk*> prompt marks an open transaction. COMMIT publishes its writes.
   After a reconnect, chunk!> requires ROLLBACK before continuing.
 Users
@@ -408,6 +417,7 @@ Feeds
   Use --channel <name> to select commits by their published message channel.
   Use watch <table> --replication for WATCH REPLICATION.
   Use --slot <name> --partition <p[,p...]> to hold selected partitions.
+  Use --slot <name> --member <name> --ack-timeout-ms <ms> for assigned partitions.
   Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
   A slot watch sends ACK as it prints events. Ctrl-C sends UNWATCH.
 Server
@@ -461,6 +471,7 @@ Watch options:
   --replication             stream replication events (takes --after, --json, --no-reconnect)
   --slot <name>             durable consumer slot
   --partition <p[,p...]>     hold selected partitions (requires --slot)
+  --member <name>            join a slot group (requires --slot and --ack-timeout-ms)
   --ack-every <n>           acknowledge every n printed eligible events (default 1)
   --area <cx0,cy0,cx1,cy1>   inclusive chunk rectangle; three-axis tables take
                             cx0,cy0,cz0,cx1,cy1,cz1

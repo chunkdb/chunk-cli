@@ -19,6 +19,20 @@ func routingPrefix(statement string) (table, local string) {
 		clause = "FROM"
 	case equal(verb, "DESCRIBE"):
 		return second, ""
+	case (equal(verb, "CREATE") || equal(verb, "DROP")) && equal(second, "INDEX"):
+		tokens := replyTokens(statement)
+		name := 2
+		if tokenIs(tokens, name, "IF") {
+			if equal(verb, "CREATE") && tokenIs(tokens, name+1, "NOT") && tokenIs(tokens, name+2, "EXISTS") {
+				name += 3
+			} else if equal(verb, "DROP") && tokenIs(tokens, name+1, "EXISTS") {
+				name += 2
+			}
+		}
+		if name+2 < len(tokens) && tokenIs(tokens, name+1, "ON") {
+			table, _ = routingWord(tokens[name+2])
+		}
+		return table, ""
 	case equal(verb, "SHOW") && equal(second, "TABLE"):
 		field, rest := routingWord(tail)
 		if equal(field, "STATS") {

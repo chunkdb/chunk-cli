@@ -38,6 +38,8 @@ func validateStatementReply(statement string, words []string, info statementInfo
 		return chunkclient.ValidateCheckTable(reply)
 	case "RESTORE":
 		return chunkclient.ValidateRestoreTable(reply)
+	case "PROMOTE":
+		return chunkclient.ValidatePromoteTable(reply)
 	case "MIGRATE":
 		return chunkclient.ValidateMigration(reply)
 	case "APPLY":

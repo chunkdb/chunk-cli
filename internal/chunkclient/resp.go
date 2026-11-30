@@ -289,8 +289,14 @@ func readValueLimited(r *bufio.Reader, depth int, budget *replyBudget, shape rep
 				return Value{}, err
 			}
 			child := replyShapeNone
-			if shape == replyShapePage && (key.Kind == KindBulk && string(key.Bulk) == "chunks" || key.Kind == KindSimple && key.Text == "chunks") {
-				child = replyShapeRows
+			if shape == replyShapePage {
+				field := "chunks"
+				if budget.limits.BlockValueColumns > 0 {
+					field = "rows"
+				}
+				if key.Kind == KindBulk && string(key.Bulk) == field || key.Kind == KindSimple && key.Text == field {
+					child = replyShapeRows
+				}
 			}
 			value, err := readValueLimited(r, depth+1, budget, child)
 			if err != nil {

@@ -87,4 +87,4 @@ The command stops at the first error and prints the migration name and server co
 
 Raw `MIGRATE 'name' <statement>[; <statement> ...]` also works.
 Lowercase `migrate <file>` selects the file command.
-See [Migrations](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/MIGRATIONS.md) for statement syntax and limits.
+See [Migration statements](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/migrations/migrate.md) for syntax and limits.

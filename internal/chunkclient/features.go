@@ -49,6 +49,12 @@ func ValidateStatus(reply Value) error {
 		if reason, found := table.Lookup("reason"); found && reason.Kind != KindBulk && reason.Kind != KindNull {
 			return errors.New("SHOW STATUS: invalid table reason")
 		}
+		if role, found := table.Lookup("role"); found && role.Kind != KindBulk {
+			return errors.New("SHOW STATUS: invalid table role")
+		}
+		if epoch, found := table.Lookup("epoch"); found && !matchesReplyKind(epoch, replyEpoch) {
+			return errors.New("SHOW STATUS: invalid table epoch")
+		}
 	}
 	pending, found := reply.Lookup("activation_pending")
 	if !found || pending.Kind != KindBool {
@@ -104,6 +110,9 @@ func validateArchiveStatus(archive Value) error {
 		); err != nil {
 			return err
 		}
+		if bound, found := table.Lookup("time_bound_ms"); found && !matchesReplyKind(bound, replyUint) {
+			return fmt.Errorf("%s: invalid time_bound_ms", statement)
+		}
 	}
 	return nil
 }
@@ -147,7 +156,7 @@ func ValidateTableStats(reply Value) error {
 			}
 		}
 	}
-	return nil
+	return validateTableWalArchiveStats(reply)
 }
 
 func validateFeatureFlags(flags Value) error {
