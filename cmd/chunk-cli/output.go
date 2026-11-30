@@ -232,6 +232,7 @@ func printSchema(w io.Writer, schema *chunkclient.Schema) error {
 			fmt.Fprintf(&out, "  %s (%s)\n", check.Name, check.Expression)
 		}
 	}
+	printIndexes(&out, schema.Indexes, "")
 	out.WriteString("options:\n")
 	writeHuman(&out, chunkclient.Value{Kind: chunkclient.KindMap, Map: schema.Options}, "  ")
 	if schema.Fenced != "" {
@@ -239,6 +240,20 @@ func printSchema(w io.Writer, schema *chunkclient.Schema) error {
 	}
 	_, err := w.Write(out.Bytes())
 	return err
+}
+
+func printIndexes(out *bytes.Buffer, indexes []chunkclient.Index, indent string) {
+	if len(indexes) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "%sindexes:\n", indent)
+	for _, index := range indexes {
+		fmt.Fprintf(out, "%s  %s (%s", indent, index.Name, index.Column)
+		if index.Prefix != 0 {
+			fmt.Fprintf(out, " PREFIX %d", index.Prefix)
+		}
+		fmt.Fprintf(out, ") %s\n", index.State)
+	}
 }
 
 func validateColumnDefaults(statement string, columns []chunkclient.Column, allowCommitTime bool) error {

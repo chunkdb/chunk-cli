@@ -54,4 +54,4 @@ A block is a grid cell with named values. A chunk groups nearby blocks under one
 - [Users](docs/USERS.md) covers passwords and table rights.
 - [Migrations](docs/MIGRATIONS.md) covers named schema changes.
 - [Backup](docs/BACKUP.md) covers copying server data.
-- [CQL reference](https://github.com/chunkdb/chunkdb/blob/main/docs/CQL.md) covers statement syntax.
+- [CQL statement families](https://github.com/chunkdb/chunkdb/blob/main/docs/cql/statement-families.md) shows the server's statement syntax.

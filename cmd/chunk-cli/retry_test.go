@@ -39,7 +39,7 @@ func retryFixture(t *testing.T, sessions [][]retryExchange) (string, <-chan erro
 				defer conn.Close()
 				conn.SetDeadline(time.Now().Add(4 * time.Second))
 				r := bufio.NewReader(conn)
-				if len(session) == 0 || session[0].command != "HELLO 3" {
+				if len(session) == 0 || !strings.HasPrefix(session[0].command, "HELLO 3") {
 					session = append([]retryExchange{{"HELLO 3", admissionHello()}}, session...)
 				}
 				for _, exchange := range session {

@@ -75,6 +75,13 @@ func areaReadLimits(server *chunkclient.ServerInfo, statement string, info state
 	if info.areaPage != nil && info.areaPage.limit != 0 && info.areaPage.limit < limit {
 		limit = info.areaPage.limit
 	}
+	if info.kind == statementGetBlockValues {
+		columns := len(info.columns)
+		if columns == 0 {
+			columns = chunkclient.MaxBlockColumns
+		}
+		return &chunkclient.ReplyLimits{MaxBytes: server.MaxResponseBytes, MaxAreaChunks: info.lookupLimit, BlockValueColumns: columns}, nil
+	}
 	return &chunkclient.ReplyLimits{MaxBytes: server.MaxResponseBytes, MaxAreaChunks: limit,
 		Page: info.areaPage != nil, WithSchema: info.withSchema, UnknownShape: info.kind != statementGetArea}, nil
 }

@@ -9,6 +9,7 @@ chunk-cli [options] shell
 chunk-cli [options] transaction <file>
 chunk-cli [options] watch [<table>] [--slot name] [--partition p[,p...]] [--ack-every n] [--area cx0,cy0[,cz0],cx1,cy1[,cz1]] [--after epoch:revision]
           [--area-input] [--columns a,b] [--channel name ...] [--no-before] [--chunks] [--takeover] [--ack-timeout-ms ms] [--no-reconnect] [--json]
+chunk-cli [options] watch [<table>] --slot name --member name --ack-timeout-ms ms [--ack-every n] [--no-reconnect] [--json]
 chunk-cli [options] watch [<table>] --replication [--after epoch:revision] [--no-reconnect] [--json]
 chunk-cli [options] watch --catalog [--after epoch:revision] [--no-reconnect] [--json]
 chunk-cli [options] backup --stream <file>
@@ -138,7 +139,7 @@ For block and chunk reads and chunk imports, the CLI reports a locally detected 
 Unknown error codes are fatal; unknown keys remain diagnostic strings.
 `PERMISSION_DENIED` reports the required `right` and its `table` scope. An empty `table` means the check has no specific table scope.
 A connection lost after a statement was sent exits 5 and reports `CLIENT_ERROR` with class `unknown_outcome`, since the statement may have applied; inside a transaction only `COMMIT` does, because the server rolls back the statements before it.
-The error code determines the retry class. The code and `reason` identify [terminal replies](https://github.com/chunkdb/chunkdb/blob/main/docs/PROTOCOL.md#connection-closing-replies). The server discards any remaining pipelined requests after a terminal reply.
+The error code determines the retry class. The code and `reason` identify [terminal replies](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/connection-closing-replies.md). The server discards any remaining pipelined requests after a terminal reply.
 
 | Exit | Class | Codes |
 | --- | --- | --- |
@@ -278,7 +279,7 @@ chunk-cli --uri "$CHUNKDB_URI" --json "GET AREA 0 0 TO 1 0 FROM world WHERE kind
 {"schema_version":1,"entries":[]}
 ```
 
-SET BLOCK and DELETE BLOCK take `IF condition` and expressions such as `coins = coins + $1`. See the server's [Expressions](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/EXPRESSIONS.md) reference.
+SET BLOCK and DELETE BLOCK take `IF condition` and expressions such as `coins = coins + $1`. See the server's [expression syntax](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/expressions/expressions.md).
 A `$n` parameter takes the type of the column it meets, so an integer goes in an 8-byte little-endian `--in` file, and each `$n` appears once.
 A false IF condition fails with `CONDITION_FAILED current=<version>` and exit code 2.
 A filtered scan page can hold no chunks; continue with `AFTER` the printed `after` coordinate while `more` is true.
@@ -314,19 +315,35 @@ Full chunk imports replace block data and chunk columns.
 `SET CHUNK ... COLUMNS ... $1` preserves chunk columns and replaces only the selected block columns.
 `SET CHUNK ... META name=$1` updates chunk columns using scalar parameters rather than a chunk-form file.
 `IF ABSENT` admits only an absent chunk identity; it cannot be combined with `IF VERSION`.
-For statement options, see [CQL reference](https://github.com/chunkdb/chunkdb/blob/main/docs/CQL.md).
+For statement options, see [CQL names, values and options](https://github.com/chunkdb/chunkdb/blob/main/docs/cql/names-values-and-options.md).
 For connection state, see [Transactions](TRANSACTIONS.md).
 
-`DESCRIBE` shows a server-stamped default as `DEFAULT COMMIT_TIME` in text and `"default":"COMMIT_TIME"` in JSON. The default is available on non-null `u64` block columns. The table option `expire_column` names a `u64` block column whose expired blocks the server deletes. See [Commit time and expiry](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/TABLES.md#commit-time).
+`DESCRIBE` shows a server-stamped default as `DEFAULT COMMIT_TIME` in text and `"default":"COMMIT_TIME"` in JSON. The default is available on non-null `u64` block columns. The table option `expire_column` names a `u64` block column whose expired blocks the server deletes. See [Commit time](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/commit-time.md) and [expiry](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/expiry.md).
 
-`SHOW STATUS` reports the server `version`, `uptime_ms`, `read_only`, the directory's and each table's enabled features with raw unsigned `compat`, `ro_compat` and `incompat` masks, each table's `state` and `reason`, the `fenced` tables, and `activation_pending`.
+`SHOW STATUS` reports the server `version`, `uptime_ms`, `read_only`, the directory's and each table's enabled features with raw unsigned `compat`, `ro_compat` and `incompat` masks, each table's `state`, `reason`, `role` and `epoch`, the `fenced` tables, and `activation_pending`.
 State `frozen` identifies a fenced table whose durable slot frontier stopped. The reason says what stopped it.
 It requires `MONITOR` or `ADMIN` on `*`.
 When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
 `ENABLE FEATURE '<name>'` explicitly enables a registered feature for the directory and its affected tables; it requires `ADMIN` on `*`, and activation can change which server versions can open the data.
 `SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `present_blocks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
 `present_blocks` counts occupied block positions, including those with zero or NULL values. The server publishes the chunk and present-block counts together when a transaction commits.
-The memory counters are `cache_bytes` for loaded chunks, `history_bytes` for retained transaction state and `feed_bytes` for live feed memory. `open_transactions` counts registered snapshots for the table, including transactions that have yet to read it. The disk breakdown reports `image_bytes`, `wal_bytes`, `archive_bytes` for the table's feed files and `index_bytes` for its coordinate index, including per-chunk counts.
+The memory counters are `cache_bytes` for loaded chunks, `history_bytes` for retained transaction state and `feed_bytes` for live feed memory. `open_transactions` counts registered snapshots for the table, including transactions that have yet to read it. The disk breakdown reports `image_bytes`, `wal_bytes`, `archive_bytes` for the table's local feed files and `index_bytes` for its coordinate and secondary indexes. `wal_archive_bytes` measures the continuous WAL archive separately and is null when `wal_archive_state` is `disabled` or `unavailable`. See the [table stats reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/table-stats.md).
+
+## Find blocks by value
+
+On a table with a fixed-width block column `kind`, enable `secondary_indexes` as an administrator, then create an index and look up values.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "ENABLE FEATURE 'secondary_indexes'"
+chunk-cli --uri "$CHUNKDB_URI" "CREATE INDEX by_kind ON world (kind)"
+chunk-cli --uri "$CHUNKDB_URI" --json "GET BLOCKS FROM world WHERE kind = 3 COLUMNS kind LIMIT 100"
+```
+
+Text prints each row as `[x, y, value, ...]` or `[x, y, z, value, ...]`. JSON returns `rows`, `more` and `after`. While `more` is true, repeat the query with `AFTER '<cursor>'` using the returned cursor, even if `rows` is empty. The limit counts rows and ranges from 1 to 1024.
+Keep the table identity and projected column types stable while a standalone lookup runs. The CLI reads the schema with DESCRIBE, and the server runs the lookup as a separate statement.
+If the server reports `reason=no_index` or `reason=index_unavailable`, use a qualifying index or start a new query with `ALLOW SCAN`. Include `ALLOW SCAN` on every page of a scan. For large rectangular GET BLOCKS WHERE queries, pass `--hello-option block_value_lookup=true` to require an index or explicit scan permission. Rectangular queries return chunk forms in either mode. See [block lookups by value](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/blocks/block-value-lookups.md).
+
+`DESCRIBE world` lists each index with its column and state. Watch the catalog for a table `alter` when an index is added or dropped. To remove the index, use `DROP INDEX by_kind ON world`. During a build, check `chunks_done` and `chunks_total` in SHOW CONNECTIONS. See [secondary index statements](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/secondary-indexes.md).
 
 ## Statements
 
@@ -337,12 +354,16 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | GET BLOCK, SET BLOCK, DELETE BLOCK, AGGREGATE CHUNK, AREA or BLOCKS | Statement. Use `--in` for `$n` values. |
 | GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
 | PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
+| TAG | Append `TAG $n` to a write and pass its bytes with `--in`. See [Tag a write](FEED.md#tag-a-write). |
 | CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES, SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE | Statement |
+| CREATE INDEX, DROP INDEX | Statement. See [Find blocks by value](#find-blocks-by-value). |
+| PROMOTE TABLE | Statement on a single follower address. See [Promote a follower](CONNECTION.md#promote-a-follower). |
 | CHECK TABLE | Statement. See [Check for damaged chunks](BACKUP.md#check-for-damaged-chunks). |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
-| BEGIN [READ ONLY], COMMIT, ROLLBACK | Shell lines. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
+| BEGIN [READ ONLY or TAG $1], COMMIT, ROLLBACK | Shell lines. Use `--in <file> BEGIN TAG $1` to tag a transaction. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
 | WATCH, ACK, UNWATCH | `watch <table>` starts the stream, sends ACK for a slot and sends UNWATCH on Ctrl-C. Repeat `--channel <name>` to filter by message channel. See [Feed](FEED.md). |
 | WATCH AREA | `watch <table> --area-input` reads replacement statements from stdin. See [Feed](FEED.md#replace-the-watched-areas). |
+| WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
 | CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses, an optional PARTITIONS count and a CHANNEL list. |

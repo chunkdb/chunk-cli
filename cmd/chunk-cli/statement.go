@@ -38,6 +38,7 @@ const (
 	statementOther statementKind = iota
 	statementGetBlock
 	statementGetBlockPoints
+	statementGetBlockValues
 	statementGetChunk
 	statementGetArea
 	statementDescribe
@@ -54,6 +55,8 @@ type statementInfo struct {
 	columns                 []string
 	withVersion, withSchema bool
 	pointCount              int
+	lookupLimit             uint64
+	allowScan               bool
 	// Coordinates retain explicit request arity, including a third zero axis.
 	cx, cy, cz int64
 	dims       int
@@ -169,6 +172,9 @@ func classifyGet(tokens []string) statementInfo {
 	case "CHUNK":
 		info.kind = statementGetChunk
 	case "AREA", "BLOCKS":
+		if keyword(1) == "BLOCKS" && keyword(2) == "FROM" {
+			return classifyBlockValues(tokens)
+		}
 		info.kind = statementGetArea
 		info.blockSelection = keyword(1) == "BLOCKS"
 		if info.blockSelection && keyword(2) == "(" {
@@ -223,7 +229,7 @@ func classifyGet(tokens []string) statementInfo {
 			start := i + 1
 			i = start
 			for i < len(tokens) {
-				if info.kind == statementGetArea && i > start && tokens[i-1] != "," && (keyword(i) == "LIMIT" || keyword(i) == "AFTER" || keyword(i) == "SCALE" || keyword(i) == "WHERE") {
+				if info.kind == statementGetArea && i > start && tokens[i-1] != "," && areaOptionAt(tokens, i) {
 					break
 				}
 				if i > start && tokens[i-1] != "," && keyword(i) == "WITH" && (keyword(i+1) == "VERSION" || keyword(i+1) == "SCHEMA") {
@@ -289,6 +295,12 @@ func classifyGet(tokens []string) statementInfo {
 			}
 			where = true
 			i = conditionEnd(tokens, i+1, areaOptionAt)
+		case "ALLOW":
+			if !info.blockSelection || info.allowScan || keyword(i+1) != "SCAN" {
+				return statementInfo{}
+			}
+			info.allowScan = true
+			i += 2
 		default:
 			return statementInfo{}
 		}
@@ -413,11 +425,23 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 		if err != nil {
 			return err
 		}
+		tagIndex, _ := writeTagParameter(statement)
+		var tag []byte
+		if tagIndex > 0 && tagIndex <= len(files) {
+			tag, err = readWriteTagFile(files[tagIndex-1])
+			if err != nil {
+				return fmt.Errorf("read %s: %w", files[tagIndex-1], err)
+			}
+		}
+		shape, rawChunk := rawChunkShapeOf(statement)
 		for i, file := range files {
 			var data []byte
-			if shape, ok := rawChunkShapeOf(statement); ok && i == 0 {
+			switch {
+			case i+1 == tagIndex:
+				data = tag
+			case i == 0 && rawChunk:
 				data, err = readChunkImport(client, shape.table, file, shape.columns...)
-			} else {
+			default:
 				data, err = os.ReadFile(file)
 			}
 			if err != nil {
@@ -428,6 +452,12 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 	}
 
 	info := classify(statement)
+	if info.kind == statementGetBlockValues || info.allowScan {
+		server := client.Info()
+		if server == nil || !server.Supports("block_value_lookup") {
+			return errors.New("GET BLOCKS: server does not support block_value_lookup")
+		}
+	}
 	defer func() {
 		var malformed *areaReplyError
 		if errors.As(err, &malformed) {
@@ -478,7 +508,7 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 			return err
 		}
 		if info.kind == statementDescribe {
-			schema, err := chunkclient.ParseDescribe(reply)
+			schema, err := chunkclient.ParseDescribeMetadata(reply)
 			if err != nil {
 				return err
 			}
@@ -545,6 +575,8 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 	switch info.kind {
 	case statementReturning:
 		return printReturning(stdout, schema, info, reply, opts)
+	case statementGetBlockValues:
+		return printBlockValues(stdout, schema, info, reply, opts)
 	case statementScanChunks:
 		return printChunkScan(stdout, schema, info, reply, opts)
 	case statementGetBlock:

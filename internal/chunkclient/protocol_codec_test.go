@@ -217,13 +217,13 @@ func TestSchemaMismatchMatchesServerKeys(t *testing.T) {
 }
 
 func TestFoundationHelloOptionFraming(t *testing.T) {
-	options, err := normalizeSessionOptions(map[string]Value{"CLIENT_NAME": {Kind: KindBulk, Bulk: []byte("worker")}, "default_tag": {Kind: KindBulk, Bulk: []byte{0, 255}}, "statement_timeout_ms": {Kind: KindInteger, Text: "0"}, "future": {Kind: KindBool, Bool: true}})
+	options, err := normalizeSessionOptions(map[string]Value{"CLIENT_NAME": {Kind: KindBulk, Bulk: []byte("worker")}, "default_tag": {Kind: KindBulk, Bulk: []byte{0, 255}}, "statement_timeout_ms": {Kind: KindInteger, Text: "0"}, "block_value_lookup": {Kind: KindBool, Bool: true}, "future": {Kind: KindBool, Bool: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := &Client{sessionOptions: options}
 	r := c.helloRequest("HELLO 3 USER bot $1", [][]byte{[]byte("scram")})
-	if r.Statement != "HELLO 3 USER bot $1 WITH client_name = $2, default_tag = $3, future = true, statement_timeout_ms = 0" || len(r.Parameters) != 3 || string(r.Parameters[0]) != "scram" || string(r.Parameters[1]) != "worker" || string(r.Parameters[2]) != "\x00\xff" || ParameterCount(r.Statement) != 3 {
+	if r.Statement != "HELLO 3 USER bot $1 WITH block_value_lookup = true, client_name = $2, default_tag = $3, future = true, statement_timeout_ms = 0" || len(r.Parameters) != 3 || string(r.Parameters[0]) != "scram" || string(r.Parameters[1]) != "worker" || string(r.Parameters[2]) != "\x00\xff" || ParameterCount(r.Statement) != 3 {
 		t.Fatal(r)
 	}
 	for _, bad := range []map[string]Value{{"CLIENT_NAME": {Kind: KindBulk}, "client_name": {Kind: KindBulk}}, {"statement_timeout_ms": {Kind: KindInteger, Text: "-1"}}, {"default_tag": {Kind: KindBulk, Bulk: make([]byte, 257)}}} {

@@ -170,7 +170,18 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --partition 2,3
 
 Run the two watches in separate terminals. Each watch acknowledges all the partitions it holds after printing eligible events. If you omit `--partition`, the watch holds every partition. A commit that touches several partitions can reach multiple watches at the same revision with different chunks. Use `SHOW SLOTS ON world` to see each partition's acknowledgement, attachment, peer and time since its last ACK. The slot retains history from the lowest acknowledgement, so a partition left behind can cause the entire slot to be lost.
 
-The CLI assigns partitions through `--partition`. Raw protocol clients can also use `WATCH ... SLOT ... MEMBER` for server-assigned partitions. A member start reply carries `epoch`, `revision`, `generation`, and `partitions`. Its ACK includes `GENERATION '<token>'`, and the terminal `[rebalance, epoch, revision]` push ends the old stream. See the server's [member group reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#member-groups).
+## Join a slot group
+
+For server-assigned partitions, use a slot with at least two partitions. Give each watch a unique member name and an ACK timeout from 1 through 2147483647 milliseconds.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --member worker_a --ack-timeout-ms 30000
+chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --member worker_b --ack-timeout-ms 30000 --json
+```
+
+Use member watches or manual watches on a slot at any one time. `--member` excludes `--partition`, `--after` and `--takeover`. The start event includes the assigned `partitions` and an opaque `generation` that the CLI sends with every ACK. On `rebalance`, the CLI prints the lowest saved position of its previous partitions and rejoins with the same name and timeout. The new start event shows the new assignment. `--no-reconnect` exits at rebalance. Unacknowledged changes may replay.
+
+After a transport loss, the server can reserve the member name until its timeout. If you get `SLOT_BUSY reason=member_busy`, wait for the reservation to expire before starting that member again. See [member groups](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/member-groups.md).
 
 ## Replace the watched areas
 
@@ -189,7 +200,7 @@ A refused replacement prints the error to stderr and keeps the old areas. Area r
 
 ## Publish a message
 
-SET BLOCK, DELETE BLOCK and SET CHUNK take `PUBLISH 'channel' <message>` after their other clauses. The message can be text, bytes or a binary parameter. A write with PUBLISH commits even if its data stay the same. A transaction can publish one message at COMMIT.
+SET BLOCK, DELETE BLOCK and SET CHUNK take `PUBLISH 'channel' <message>` before an optional final `TAG`. The message can be text, bytes or a binary parameter. A write with PUBLISH commits even if its data stay the same. A transaction can publish one message at COMMIT.
 
 ```sh
 chunk-cli --uri "$CHUNKDB_URI" --in message.bin "SET BLOCK 0 0 IN world kind = 1 PUBLISH 'world.updated' \$1"
@@ -218,6 +229,17 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --slot updates
 
 The watch inherits the slot's channels when you omit `--channel`. An explicit list must match the saved set, regardless of order or repeats. The same filter applies to every partition of a slot.
 
+## Tag a write
+
+After an administrator enables `write_tags`, append `TAG $n` as the final write clause and pass the tag file with `--in`. The CLI accepts up to 256 bytes and rejects larger tag files before sending the statement. A zero-byte file supplies an empty tag.
+
+```sh
+printf 'import-42' > tag.bin
+chunk-cli --uri "$CHUNKDB_URI" --in tag.bin 'SET BLOCK 0 0 IN world kind = 3 TAG $1'
+```
+
+For a session-wide default, use `--hello-option default_tag=import-42`. An explicit tag overrides the default. Text change and chunks events print tagged commits as `tag = x'...'`. JSON uses a hex string for a tag and null when there is no tag. See [write tags](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/write-tags.md) and [transaction tags](TRANSACTIONS.md#tag-a-transaction).
+
 ## Watch replication
 
 ```sh
@@ -227,7 +249,7 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --replication --json
 This watches one table using `REPLICATION` on `*`. Use `--after <epoch:revision>` to resume from a retained position. The stream includes `replication` commits with row or chunk-form data, `schema` changes with checks and ordered steps, and `collect`, `compact` and `progress` events. Rows keep their server parameter encoding. Text prints parameter bytes and chunk forms as hex literals. JSON prints them as hex strings and keeps null values, signed coordinates and exact revisions.
 
 On `resync`, the command prints the event and exits with status 1. Start from a new copy of the table. The JSON output is for inspection or processing. `APPLY $1` expects a raw RESP3 replication or progress push.
-See the server's [WATCH REPLICATION reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#watch-replication) for the fields and how to capture around a backup cut.
+See the server's [WATCH REPLICATION reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/watch-replication.md) for the fields and how to capture around a backup cut.
 
 ## Watch the catalog
 
@@ -257,7 +279,7 @@ An authorized catalog watch can also see user records change when a DROP TABLE r
 A `resync` line means the server could not continue from the last position. Rebuild your copy from the next snapshot.
 Pass `--after <epoch:revision>` to resume from a retained catalog event or progress position. Reconnects resume from the last printed event or progress, and request the full catalog if interrupted between resync and its snapshot.
 With `catalog_revision` enabled, an exact current position can resume after a restart. Otherwise the server requests a rebuild and sends a fresh snapshot.
-See the server's [WATCH CATALOG](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/FEED.md#watch-catalog) reference for the event rules.
+See the server's [WATCH CATALOG reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/watch-catalog.md) for the event rules.
 
 ## If it fails
 

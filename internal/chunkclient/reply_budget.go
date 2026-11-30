@@ -7,14 +7,15 @@ import (
 	"unsafe"
 )
 
-// ReplyLimits bounds successful area replies on this request only.
+// ReplyLimits bounds successful area or block value replies on this request only.
 // Error replies and unrelated pushes retain their ordinary framing contract.
 type ReplyLimits struct {
-	MaxBytes      uint64
-	MaxAreaChunks uint64
-	Page          bool
-	WithSchema    bool
-	UnknownShape  bool
+	MaxBytes          uint64
+	MaxAreaChunks     uint64
+	Page              bool
+	WithSchema        bool
+	UnknownShape      bool
+	BlockValueColumns int // positive for a block value lookup
 }
 
 type replyLimitError struct{ message string }
@@ -37,6 +38,9 @@ type replyBudget struct {
 }
 
 func (b *replyBudget) exceed(reason string) error {
+	if b.limits.BlockValueColumns > 0 {
+		return &replyLimitError{fmt.Sprintf("GET BLOCKS reply exceeds its %d-byte or %d-row bound: %s", b.limits.MaxBytes, b.limits.MaxAreaChunks, reason)}
+	}
 	return &replyLimitError{fmt.Sprintf("GET AREA reply exceeds its negotiated %d-byte or %d-cell bound: %s", b.limits.MaxBytes, b.limits.MaxAreaChunks, reason)}
 }
 
@@ -50,6 +54,9 @@ func (b *replyBudget) consume(bytes uint64) error {
 
 func (b *replyBudget) aggregate(count uint64, pairs bool, shape replyShape) error {
 	if shape == replyShapeRows && count > b.limits.MaxAreaChunks {
+		if b.limits.BlockValueColumns > 0 {
+			return b.exceed("row array cardinality")
+		}
 		return b.exceed("chunk array cardinality")
 	}
 	multiplier := uint64(1)
@@ -104,9 +111,18 @@ func readReplyLimited(reader *bufio.Reader, limits *ReplyLimits) (Value, error) 
 	if prefix[0] == '-' || prefix[0] == '>' {
 		return readReply(reader)
 	}
-	budget := &replyBudget{limits: *limits, remaining: limits.MaxBytes, slots: (64 * 1024 * 1024) / uint64(unsafe.Sizeof(Value{}))}
+	slots := (64 * 1024 * 1024) / uint64(unsafe.Sizeof(Value{}))
 	shape := replyShapeRows
-	if limits.Page {
+	if limits.BlockValueColumns > 0 {
+		// One array entry per row, up to three coordinates and the
+		// projected values. Keep the general allowance for extensions,
+		// bounded by the minimum three encoded bytes per value.
+		perRow := uint64(limits.BlockValueColumns) + 4
+		wireSlots := limits.MaxBytes / 3
+		slots = min(wireSlots, slots+min(limits.MaxAreaChunks, wireSlots/perRow)*perRow)
+	}
+	budget := &replyBudget{limits: *limits, remaining: limits.MaxBytes, slots: slots}
+	if limits.Page || limits.BlockValueColumns > 0 {
 		shape = replyShapePage
 	}
 	if limits.WithSchema {

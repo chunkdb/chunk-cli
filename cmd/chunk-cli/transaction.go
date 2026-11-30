@@ -52,10 +52,29 @@ type shellTxn struct {
 // control runs BEGIN, COMMIT or ROLLBACK and prints its reply: OK, or the
 // version COMMIT gave every written chunk.
 func (t *shellTxn) control(client *chunkclient.Client, control txnControl, statement string, opts statementOptions, stdout io.Writer) error {
-	if opts.hasIn() || opts.out != "" {
-		return fmt.Errorf("%s takes no --in or --out", control)
+	if opts.out != "" {
+		return fmt.Errorf("%s takes no --out", control)
 	}
-	reply, err := client.Do(statement)
+	var parameters [][]byte
+	if opts.hasIn() {
+		tokens := rawChunkTokens(statement)
+		if control != txnBegin || len(tokens) != 3 || !tokenIs(tokens, 1, "TAG") {
+			return fmt.Errorf("%s takes no --in; use it with BEGIN TAG $1", control)
+		}
+		files, err := opts.inFiles()
+		if err != nil {
+			return err
+		}
+		if len(files) != 1 || chunkclient.ParameterCount(statement) != 1 {
+			return errors.New("BEGIN TAG takes one parameter from --in")
+		}
+		data, err := readWriteTagFile(files[0])
+		if err != nil {
+			return fmt.Errorf("read %s: %w", files[0], err)
+		}
+		parameters = [][]byte{data}
+	}
+	reply, err := client.Do(statement, parameters...)
 	if err == nil {
 		if control == txnCommit {
 			err = chunkclient.ValidateRevision(string(control), reply, true)

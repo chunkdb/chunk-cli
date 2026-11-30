@@ -278,6 +278,13 @@ func connectEndpoint(ctx context.Context, opts globalOptions, endpoint chunkuri.
 		_ = client.Close()
 		return nil, loginError(login, err)
 	}
+	if opts.SessionOptions["block_value_lookup"].Bool {
+		info := client.Info()
+		if !info.Supports("block_value_lookup") || !info.Options["block_value_lookup"].Bool {
+			_ = client.Close()
+			return nil, errors.New("HELLO: server did not apply block_value_lookup=true")
+		}
+	}
 	return client, nil
 }
 

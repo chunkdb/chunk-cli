@@ -27,7 +27,7 @@ A cut identifies the last included revision, which orders committed changes with
 In a multi-table backup, the server captures each table's revision at one common cut.
 The backup includes table schemas, users and named migration history.
 
-2. Restore one table of the copy while the server keeps serving with `RESTORE TABLE`, or the whole copy offline with `chunkdb_restore`; see [Backup](https://github.com/chunkdb/chunkdb/blob/main/docs/BACKUP.md).
+2. Restore one table of the copy while the server keeps serving with `RESTORE TABLE`, or restore the whole copy offline with the server's `chunkdb_restore` tool. See [online restore](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/backup-and-restore.md).
 Restored tables receive fresh identities, so existing feed consumers need new positions.
 
 ## Save a remote backup
@@ -72,7 +72,7 @@ The `skipped` list reports the same damage fields plus each chunk's `table`. If 
 chunk-cli --uri "$CHUNKDB_URI" --json "SHOW STATUS"
 ```
 
-When the server runs with `--archive-dir` or `--archive-command`, the `archive` map reports the destination mode, the last published seal's time (`last_seal_ms`, zero before the first seal) and the table revisions at that seal. Check `error` for the last pass's failure and `staged_bytes` for data still waiting to ship. See the server's [backup and archive options](https://github.com/chunkdb/chunkdb/blob/main/docs/BACKUP.md).
+When the server runs with `--archive-dir` or `--archive-command`, the `archive` map reports the destination mode, the last published seal's time (`last_seal_ms`, zero before the first seal) and the table revisions at that seal. A positive `time_bound_ms` certifies commit times strictly below that value. Zero certifies only the table revision. Check `error` for the last pass's failure and `staged_bytes` for data still waiting to ship. To restore to a revision or commit time, use the server's [offline restore with a WAL archive](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/archive-restore.md).
 
 ## If it fails
 

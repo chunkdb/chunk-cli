@@ -65,12 +65,12 @@ One-shot statements and interactive shell statements are not retried.
 
 Use repeated `--hello-option key=value` flags before the command.
 For example, `--hello-option client_name=importer` names the connection.
-`statement_timeout_ms` accepts unsigned milliseconds; other flag values are sent as bytes.
-`default_tag` accepts at most 256 bytes.
+`statement_timeout_ms` accepts unsigned milliseconds. `block_value_lookup` accepts `true` or `false`. Other values are sent as bytes. `default_tag` accepts at most 256 bytes.
 
 HELLO reports applied options in `options` and unapplied options, including unknown names, in `not_applied`.
 The server applies `client_name` and `statement_timeout_ms`. It applies `default_tag` when the data directory has `write_tags` enabled. Otherwise it reports `feature_disabled` for `default_tag` in `not_applied`. Reconnect after enabling the feature to apply the tag.
 `features` lists supported protocol capabilities. For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
+Set `--hello-option block_value_lookup=true` to require explicit scan permission for large rectangular GET BLOCKS WHERE without a usable index. See [Find blocks by value](COMMANDS.md#find-blocks-by-value) and the server's [HELLO capabilities](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/hello-features.md).
 
 ## Several addresses for one table
 
@@ -85,7 +85,7 @@ chunk-cli --uri 'chunks://bot@db-a.example,db-b.example/' watch world --after "$
 ```
 
 For several addresses, a table watch routes by its named table. When omitted, the watch takes its table from `--table` or the URI path.
-Other commands use `--table`, then the URI path, then the table named by a data statement or DESCRIBE.
+Other commands use `--table`, then the URI path, then the table named by a data statement, DESCRIBE, CREATE INDEX or DROP INDEX.
 The shell requires an explicit routing table. A transaction file can infer it from its statements. Data statements on a routed connection must name the same table.
 Use a single address for transactions spanning several tables.
 Routed connections reject node-local commands, including from the shell. Use a single address for SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
@@ -110,6 +110,16 @@ If a transaction was interrupted, the `chunk!>` prompt requires an explicit `ROL
 A one-shot statement or transaction file makes one discovery sweep after either failure and exits with the original error.
 The CLI does not resend a failed statement on the newly discovered connection. A lost reply to a potentially applied write still exits 5 in a one-shot command or transaction file.
 Before issuing a new conditional write after promotion, reread its version in the new epoch.
+
+## Promote a follower
+
+Fence writes on the former primary and stop incoming replication. Connect directly to the follower with ADMIN on the table. The server needs the `table_lineage` feature and exclusive writer access.
+
+```sh
+chunk-cli --uri "$FOLLOWER_URI" --json 'PROMOTE TABLE world'
+```
+
+The reply gives `table`, the durable new `epoch`, the previous `parent_epoch` and the applied `fork_revision`. Confirm the new table role and epoch with SHOW STATUS. An `OUTCOME_UNKNOWN stage=table_promotion` calls for recovery and a role and epoch check before any retry. See [manual promotion](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/manual-promotion.md).
 
 ## If it fails
 
@@ -138,12 +148,13 @@ See [Commands](COMMANDS.md) for all options.
 `watch` reconnects after a transport failure using the same login, TLS settings, filters, slot and partition selection.
 With several addresses it rediscovers the table's primary on each attach, including after a terminal `INTERNAL reason=watch_feed_failed` reply.
 A slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address or table epoch. If discovery finds the same primary, the watch exits with the original error.
-It resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
+For ordinary and manual slot watches, it resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
 Until an event is printed, it keeps the requested `--after` position or, with no `--after`, the initial table watch start position.
 Table watches with `--area-input` resume with the last confirmed replacement areas.
 Channel filters carry over to the next attachment.
 Replication watches resume after the last fully printed commit, schema, collection, compaction or progress event. They stop on `resync` so you can rebuild from a new copy.
 Catalog watches resume from the requested `--after` position or the last printed catalog event or progress. If the catalog snapshot is still pending, reconnecting requests the full catalog again.
+Slot group members rejoin using the server's saved partition positions and receive a new assignment. See [Join a slot group](FEED.md#join-a-slot-group).
 An incomplete frame or failed output write never advances the position.
 Each successful attachment prints another `start` event.
 

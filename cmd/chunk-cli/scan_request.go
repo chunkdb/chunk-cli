@@ -149,6 +149,7 @@ func scanOptionAt(tokens []string, i int) bool {
 
 func areaOptionAt(tokens []string, i int) bool {
 	return tokenIs(tokens, i, "WITH") && tokenIs(tokens, i+1, "SCHEMA") ||
+		tokenIs(tokens, i, "ALLOW") && tokenIs(tokens, i+1, "SCAN") ||
 		tokenIs(tokens, i, "AFTER") || tokenIs(tokens, i, "LIMIT") ||
 		tokenIs(tokens, i, "SCALE") || tokenIs(tokens, i, "COLUMNS") || tokenIs(tokens, i, "WHERE")
 }
