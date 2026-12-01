@@ -269,11 +269,17 @@ func TestCLIChunkModelRetainedIdentities(t *testing.T) {
 				resync := readModelJSON[struct {
 					Error struct {
 						Code string
-						Keys map[string]any
+						Keys struct {
+							Reason  string
+							Epoch   string
+							Floor   *uint64
+							Current *uint64
+						}
 					}
 				}](t, failure)
-				current, haveCurrent := resync.Error.Keys["current"].(float64)
-				if code != 1 || out != "" || resync.Error.Code != "RESYNC_REQUIRED" || resync.Error.Keys["reason"] != "history_lost" || resync.Error.Keys["floor"] != strconv.FormatUint(deleted, 10) || resync.Error.Keys["epoch"] != page.Epoch || !haveCurrent || current < float64(deleted) {
+				keys := resync.Error.Keys
+				if code != 1 || out != "" || resync.Error.Code != "RESYNC_REQUIRED" || keys.Reason != "history_lost" ||
+					keys.Epoch != page.Epoch || keys.Floor == nil || *keys.Floor != deleted || keys.Current == nil || *keys.Current < deleted {
 					t.Fatalf("forgotten-history error: exit %d, stdout %q, stderr %q", code, out, failure)
 				}
 			})

@@ -111,6 +111,21 @@ Errors use `-ERR CODE key=value ... message` with percent-escaped values. The [w
 | SYNTAX, UNKNOWN_COMMAND, NO_TABLE, TABLE_EXISTS, MIGRATION_MISMATCH, INTERNAL | `reason` and diagnostic text. Terminal watch failures can add slot detail. |
 | Future codes and keys | Printed by the same reader and formatter. Unrecognized codes use exit 1. |
 
+## Example
+
+Use an unused table name and the connection settings from [Connection](CONNECTION.md).
+A column named `x` appears inside `values` so the block coordinate keeps its own `x` field.
+
+```sh docs-check-shell
+chunk-cli --uri "$CHUNKDB_URI" "CREATE TABLE audit_example (x u8) CHUNK 1 x 1"
+chunk-cli --uri "$CHUNKDB_URI" --json "SET BLOCK 2 3 IN audit_example x = 9 RETURNING x"
+```
+
+```output
+OK
+{"applied":true,"version":1,"rows":[{"x":2,"y":3,"values":{"x":9}}]}
+```
+
 [parser]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/cql.cpp#L1251
 [reference]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/docs/cql/statement-families.md
 [wire]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/docs/PROTOCOL.md
