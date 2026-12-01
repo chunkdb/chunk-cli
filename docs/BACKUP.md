@@ -54,7 +54,7 @@ Use the file as input to the offline `chunkdb_restore` tool.
 chunk-cli --uri "$CHUNKDB_URI" --json "CHECK TABLE world AREA -1 0 TO 1 2"
 ```
 
-`CHECK TABLE` checks the image and WAL of each selected chunk with files, while the table serves. Use `CHUNK cx cy` for one chunk, `AREA AROUND cx cy RADIUS r` for a radius, or omit the selector for the whole table. Use three coordinates per point on a three-dimensional table. The statement needs ADMIN on the table or MONITOR and a read-write server.
+`CHECK TABLE` checks the image and WAL of each selected chunk with files, while the table serves. Use `CHUNK cx cy` for one chunk, `AREA cx0 cy0 TO cx1 cy1` for a rectangle, `AREA AROUND cx cy RADIUS r` for a radius, or omit the selector for the whole table. Use three coordinates per point on a three-dimensional table. The statement needs ADMIN on the table or MONITOR and a read-write server.
 
 The reply gives the checked count in `chunks` and lists each finding in `damaged` with its `chunk` coordinates, `file` relative to the table, diagnostic `code` and `detail`. An empty list means the check found no damage in the selection. From another connection, `SHOW CONNECTIONS` reports progress in `files_done` and `files_total` as chunk counts. Ctrl-C requests cancellation.
 
@@ -73,6 +73,8 @@ chunk-cli --uri "$CHUNKDB_URI" --json "SHOW STATUS"
 ```
 
 When the server runs with `--archive-dir` or `--archive-command`, the `archive` map reports the destination mode, the last published seal's time (`last_seal_ms`, zero before the first seal) and the table revisions at that seal. A positive `time_bound_ms` certifies commit times strictly below that value. Zero certifies only the table revision. Check `error` for the last pass's failure and `staged_bytes` for data still waiting to ship. To restore to a revision or commit time, use the server's [offline restore with a WAL archive](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/archive-restore.md).
+
+Run `chunk-cli --uri "$CHUNKDB_URI" "FLUSH WAL"` to make the earlier acknowledged writes durable. If the reply reports a failed barrier and names a fenced table, run `chunk-cli --uri "$CHUNKDB_URI" "RECOVER TABLE world"` for that table or restart the writer before trying the barrier again.
 
 ## If it fails
 

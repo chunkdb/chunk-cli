@@ -15,6 +15,7 @@ chunk-cli [options] watch --catalog [--after epoch:revision] [--no-reconnect] [-
 chunk-cli [options] backup --stream <file>
 chunk-cli [options] migrate <file>
 chunk-cli [options] migrations
+chunk-cli [options] hello
 chunk-cli version
 chunk-cli help
 ```
@@ -33,9 +34,11 @@ chunk-cli help
 | `--tls-ca <file>` | Verify the server with the PEM CA certificates in the file instead of the system roots |
 | `--channel-binding <mode>` | Bind the login to the TLS connection: `auto` (default), `off` or `require` |
 | `--hello-option <key=value>` | Supply a HELLO session option; repeat for multiple keys |
+| `--default-tag-file <file>` | Supply a binary HELLO `default_tag`, up to 256 bytes |
 | `--json` | Print JSON replies |
 | `--blocks` | Include present blocks in chunk, area and scan data output |
 | `--in <file>` or `--in <n>=<file>` | Supply binary parameter `$1`, or `$n`; repeat for several, numbered from `$1` without a gap, up to `$65535`; a file name that starts with digits and `=` needs `./` in front |
+| `--in-null <n>` | Supply NULL as parameter `$n`; can be mixed with numbered files |
 | `--out <file>` | Write reply bytes to a file |
 | `--new-password-file <file>` | Read the new password for CREATE USER PASSWORD or ALTER USER [ADD] PASSWORD |
 
@@ -46,8 +49,8 @@ Without `--uri` the CLI connects to `chunk://127.0.0.1:4242/`.
 See [Connection](CONNECTION.md) for password precedence.
 
 The shell accepts one statement per line, plus `exit`, `quit`, and `help`.
-Per-line options are `--json`, `--blocks`, `--in`, `--out` and `--new-password-file`.
-A line's own `--in` replaces the `--in` files given on the command line.
+Per-line options are `--json`, `--blocks`, `--in`, `--in-null`, `--out` and `--new-password-file`.
+A line's own `--in` or `--in-null` replaces the inputs given on the command line.
 Type `help` in the shell for the statement list.
 
 ## Returns
@@ -58,6 +61,7 @@ A schema version identifies the columns used to encode the chunk.
 A revision orders committed changes within a table.
 Within one table epoch, committed chunk versions are revisions and can be compared numerically.
 `DESCRIBE` includes the epoch, completed revision frontier, dimensions, block columns and chunk columns.
+A building index appears in its `indexes` list with the completed and total chunk counters. Once ready, the entry shows its definition and state.
 A table with CHECK constraints adds `checks:` with one `name (condition)` line each; a fenced table ends with `fenced = <reason>`.
 Its revision is `NULL` when a read-only server cannot establish the writer's frontier.
 
@@ -66,8 +70,8 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - Written empty chunks retain their versioned form while their stored or cached state remains.
 - Chunk replies show version, schema version, commit time, chunk columns and presence count; `--blocks` adds rows.
 - Area replies group blocks by chunk.
-- `GET AREA ... SCALE k USING reduction` chunks print `scale = k USING reduction`. Presence counts and `--blocks` rows count samples. Each sample's coordinates give the lowest block coordinate of its group on every axis. JSON includes `scale` and `reduction`.
-- `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}` with `x`, `y`, optional `z` and the selected columns in each row.
+- `GET AREA` and rectangular `GET BLOCKS` with `SCALE k USING reduction` print `scale = k USING reduction`. Reductions are MAX, MIN, MODE, FIRST and ANY. Presence counts and `--blocks` rows count samples. Each sample's coordinates give the lowest block coordinate of its group on every axis. JSON includes `scale` and `reduction`.
+- `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}`. Each row contains `x`, `y`, optional `z` and a `values` object keyed by the selected column names, as in `{"x":2,"y":3,"values":{"x":9}}`.
 - GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - Writes print the affected chunk's new version.
 
@@ -92,6 +96,7 @@ Tables have two or three coordinate axes; a three-axis table requires the third 
 Chunk and area output retains that third coordinate, with x varying fastest within a chunk.
 Transaction-private chunk forms print `NULL` for version and commit time and include `private = true`.
 Block-column projections retain all chunk columns and include `projected = true` when the form is projected.
+With WHERE or a BLOCKS selection, the count and rows show only the retained blocks in each returned form.
 
 `SCAN CHUNKS` lists rows of chunk coordinates and retained versions as `[cx,cy,version]` or `[cx,cy,cz,version]`.
 `WITH DATA` adds the decoded chunk. JSON entries contain `{cx,cy,cz?,version,deleted,chunk}`. A tombstone has `deleted: true` and `chunk: null`.
@@ -115,7 +120,7 @@ The CLI refuses to decode rows when returned schema metadata differs from its fe
 `SHOW METRICS` prints Prometheus text or a single JSON string. `--out` saves the metrics text to a file.
 `SHOW MIGRATIONS` and `migrations` show the name, application time, applying user, full statement, outcome and ordered steps for each visible migration. The user is null for authenticated callers without `MANAGES USERS`.
 One migration can contain up to 64 semicolon-separated steps. Its history entry contains the whole unit. See [Migrations](MIGRATIONS.md).
-`APPLY $1` takes one raw RESP3 replication or progress push in an `--in` file. It prints `applied` or `skipped`, including as a JSON string with `--json`. The server finds the follower by the push's epoch and checks REPLICATION rights and the push's contents.
+See [Apply replication and catalog pushes](FEED.md#apply-replication-and-catalog-pushes) for APPLY replies and input files.
 
 ## Errors
 
@@ -281,6 +286,8 @@ chunk-cli --uri "$CHUNKDB_URI" --json "GET AREA 0 0 TO 1 0 FROM world WHERE kind
 
 SET BLOCK and DELETE BLOCK take `IF condition` and expressions such as `coins = coins + $1`. See the server's [expression syntax](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/expressions/expressions.md).
 A `$n` parameter takes the type of the column it meets, so an integer goes in an 8-byte little-endian `--in` file, and each `$n` appears once.
+For a nullable value, `chunk-cli --in-null 1 'SET BLOCK 1 1 IN world name = $1'` sends a NULL frame. An empty file with `--in` sends a zero-byte value.
+Frames are numbered from `$1` without gaps. An expression can refer to them in any order. For a binary SET CHUNK with PUBLISH or TAG, put the form in the file numbered for the form parameter.
 A false IF condition fails with `CONDITION_FAILED current=<version>` and exit code 2.
 A filtered scan page can hold no chunks; continue with `AFTER` the printed `after` coordinate while `more` is true.
 
@@ -343,7 +350,7 @@ Text prints each row as `[x, y, value, ...]` or `[x, y, z, value, ...]`. JSON re
 Keep the table identity and projected column types stable while a standalone lookup runs. The CLI reads the schema with DESCRIBE, and the server runs the lookup as a separate statement.
 If the server reports `reason=no_index` or `reason=index_unavailable`, use a qualifying index or start a new query with `ALLOW SCAN`. Include `ALLOW SCAN` on every page of a scan. For large rectangular GET BLOCKS WHERE queries, pass `--hello-option block_value_lookup=true` to require an index or explicit scan permission. Rectangular queries return chunk forms in either mode. See [block lookups by value](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/blocks/block-value-lookups.md).
 
-`DESCRIBE world` lists each index with its column and state. Watch the catalog for a table `alter` when an index is added or dropped. To remove the index, use `DROP INDEX by_kind ON world`. During a build, check `chunks_done` and `chunks_total` in SHOW CONNECTIONS. See [secondary index statements](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/secondary-indexes.md).
+`DESCRIBE world` lists each index with its column and state. A build in progress shows its chunk counts there and in SHOW CONNECTIONS under `chunks_done` and `chunks_total`. Watch the catalog for a table `alter` when the definition is published or dropped. To remove the index, use `DROP INDEX by_kind ON world`. See [secondary index statements](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/secondary-indexes.md).
 
 ## Statements
 
@@ -366,12 +373,14 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
-| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE SLOT accepts several comma-separated AREA clauses, an optional PARTITIONS count and a CHANNEL list. |
-| APPLY | `chunk-cli --in push.resp 'APPLY $1'` |
+| CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE and DROP take IF EPOCH. SHOW SLOTS accepts ON and PREFIX. See [Feed](FEED.md). |
+| APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). The server refuses APPLY GROUP until commit-group replication is available. |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |
 | PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], RESTORE TABLE, RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement. Ctrl-C sends CANCEL for a running one-shot statement. See [Backup](BACKUP.md). |
 | BACKUP STREAM | `backup --stream <file>`, or `--out <file> BACKUP STREAM` in the shell. See [Backup](BACKUP.md#save-a-remote-backup). |
-| HELLO, AUTH | Sent during connection setup using the connection and login options. See [Connection](CONNECTION.md). |
+| HELLO, AUTH | Sent during connection setup using the connection and login options. Use `hello` to print the accepted greeting. See [Connection](CONNECTION.md#session-options). |
+
+See the [statement and reply coverage table](statement-coverage.md) for individual option and reply forms.
 
 ## Area pages
 

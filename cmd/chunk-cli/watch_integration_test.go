@@ -520,7 +520,7 @@ func TestCLIPublishMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := s.ok(t, "--json", "--in", file, "SET BLOCK 0 0 IN world kind = 1 RETURNING NEW kind PUBLISH 'world.updated' $1")
-	if !strings.Contains(out, `"rows":[{"x":0,"y":0,"kind":1}]`) {
+	if !strings.Contains(out, `"rows":[{"x":0,"y":0,"values":{"kind":1}}]`) {
 		t.Fatal(out)
 	}
 	for kind, watch := range map[string]*watchProcess{"change": change, "chunks": chunks} {

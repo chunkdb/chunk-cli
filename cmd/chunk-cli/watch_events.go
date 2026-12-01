@@ -8,6 +8,8 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 )
 
+const maxFeedMessageBytes = 16384
+
 func watchMessages(out *bytes.Buffer, push []chunkclient.Value, index int) ([]any, error) {
 	if len(push) <= index {
 		return nil, nil
@@ -20,7 +22,7 @@ func watchMessages(out *bytes.Buffer, push []chunkclient.Value, index int) ([]an
 	for _, pair := range messages.Items {
 		if pair.Kind != chunkclient.KindArray || len(pair.Items) != 2 ||
 			pair.Items[0].Kind != chunkclient.KindBulk || !chunkclient.ValidFeedChannel(pair.Items[0].Bulk) ||
-			pair.Items[1].Kind != chunkclient.KindBulk || len(pair.Items[1].Bulk) > 16384 {
+			pair.Items[1].Kind != chunkclient.KindBulk || len(pair.Items[1].Bulk) > maxFeedMessageBytes {
 			return nil, errors.New("WATCH: invalid message")
 		}
 		channel, payload := pair.Items[0], pair.Items[1]

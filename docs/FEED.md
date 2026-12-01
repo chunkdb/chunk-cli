@@ -140,6 +140,7 @@ CREATE SLOT IF NOT EXISTS with another OWNER returns `INVALID_ARGUMENT reason=sl
 Omitted watch filters inherit the slot's saved filters; explicit filters must match or return `INVALID_ARGUMENT reason=slot_filters`.
 Changing filters requires a different slot.
 `SHOW SLOTS` includes typed filters, stable column IDs, nullable loss reasons and the owner.
+Use `SHOW SLOTS ON world PREFIX 'consumer'` to narrow a listing. For standalone CREATE SLOT and DROP SLOT, append `IF EPOCH 'epoch'` immediately after the table name to require that table incarnation.
 The `areas` list contains all saved areas in coordinate order and is `NULL` for a whole-table slot. The `area` field holds the bounds when exactly one area is saved and is `NULL` otherwise.
 `filters.channels` lists distinct saved channel names in lexical order, or `NULL` when the slot has no channel filter.
 `partitions` lists each partition's acknowledgement and attachment details. A slot created without `PARTITIONS` has one entry, numbered 0.
@@ -207,6 +208,7 @@ chunk-cli --uri "$CHUNKDB_URI" --in message.bin "SET BLOCK 0 0 IN world kind = 1
 ```
 
 Use `--in 2=message.bin` and `PUBLISH 'world.updated' $2` when a binary SET CHUNK uses `$1` for the chunk form.
+The CLI reads at most one byte beyond the message limit and rejects oversized files before sending the statement. The limit is 16384 bytes or the advertised `limits.max_message_bytes` if lower.
 The write returns its usual reply. A change or chunks event with a message prints a `message <channel>: x'hex'` line. JSON adds `messages` with `{channel,message}` objects and hex-encoded payloads.
 For area watches, the server drops the message if the commit has no data in the watched areas.
 
@@ -238,7 +240,7 @@ printf 'import-42' > tag.bin
 chunk-cli --uri "$CHUNKDB_URI" --in tag.bin 'SET BLOCK 0 0 IN world kind = 3 TAG $1'
 ```
 
-For a session-wide default, use `--hello-option default_tag=import-42`. An explicit tag overrides the default. Text change and chunks events print tagged commits as `tag = x'...'`. JSON uses a hex string for a tag and null when there is no tag. See [write tags](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/write-tags.md) and [transaction tags](TRANSACTIONS.md#tag-a-transaction).
+For a session-wide default, use `--hello-option default_tag=import-42` or `--default-tag-file tag.bin`. An explicit tag overrides the default. Text change and chunks events print tagged commits as `tag = x'...'`. JSON uses a hex string for a tag and null when there is no tag. See [write tags](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/write-tags.md) and [transaction tags](TRANSACTIONS.md#tag-a-transaction).
 
 ## Watch replication
 
@@ -262,11 +264,11 @@ chunk-cli --uri "$CHUNKDB_URI" watch --catalog
 
 ```text
 start <epoch>:<revision>
-catalog revision <revision> time_ms <time-ms> whole = true
+catalog revision <revision> time_ms <time-ms> whole = true marker = snapshot
   create table world
   create user admin
   create slot consumer on world
-catalog revision <revision> time_ms <time-ms> whole = false user admin
+catalog revision <revision> time_ms <time-ms> whole = false marker = delta user admin
   drop slot consumer on world
 ```
 
@@ -274,12 +276,34 @@ Without `--after`, the first event is a snapshot of the visible catalog. Start y
 Each later event prints one `action kind name` line per change, with `on <table>` for a slot, and names the user whose statement made it.
 `--json` prints each event with the `data` of each change: the DESCRIBE map of a table, the SHOW USERS map of a user, and a slot's filters and owner.
 Catalog slot records include the same `filters.channels` as SHOW SLOTS. On the first resume from a position saved before that field was added, the server sends a resync and a fresh snapshot.
-`whole` is true when a snapshot contains every table identity. An incremental event or an incomplete snapshot carries false. The field appears in text and JSON when the server sends it.
+`whole` is true when a snapshot contains every table identity. When the server sends a `marker`, it distinguishes `snapshot`, `delta` and `incomplete` in both text and JSON. JSON renders the table record's binary `block_schema` and `chunk_schema` histories as hex strings when present.
 An authorized catalog watch can also see user records change when a DROP TABLE removes grants or a RENAME TO moves them.
-A `resync` line means the server could not continue from the last position. Rebuild your copy from the next snapshot.
-Pass `--after <epoch:revision>` to resume from a retained catalog event or progress position. Reconnects resume from the last printed event or progress, and request the full catalog if interrupted between resync and its snapshot.
+A `resync` line means the server could not continue from the last position. Rebuild your copy from a complete snapshot.
+Pass `--after <epoch:revision>` to resume a catalog you already initialized from a complete snapshot. Before a complete snapshot is printed, or after a resync or incomplete snapshot, the CLI reconnects without AFTER. Deltas and progress during a rebuild do not establish a resume position.
 With `catalog_revision` enabled, an exact current position can resume after a restart. Otherwise the server requests a rebuild and sends a fresh snapshot.
 See the server's [WATCH CATALOG reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/watch-catalog.md) for the event rules.
+
+## Apply replication and catalog pushes
+
+Use a login with REPLICATION and a single receiver address. Each input file contains one complete RESP3 push captured by a replication consumer. The `watch` text and JSON output are display formats.
+
+```sh
+chunk-cli --uri "$RECEIVER_URI" --in table-push.resp 'APPLY $1'
+```
+
+`APPLY` accepts table replication or progress pushes and prints `applied` or `skipped`. The server uses the push epoch to find the follower.
+
+Run `APPLY CATALOG` outside a transaction on an exclusive writer with the `catalog_revision` and `catalog_apply` directory features enabled. Creating followers during replay also requires `feed_slots`. A new receiver or a new source epoch starts with a complete catalog push marked `snapshot` from the source. Start WATCH CATALOG without AFTER to obtain it. If the source sends `incomplete`, request a fresh snapshot. After applying the complete snapshot, send later catalog deltas and progress in stream order.
+
+```sh
+chunk-cli --uri "$RECEIVER_URI" --in catalog-snapshot.resp 'APPLY CATALOG $1'
+chunk-cli --uri "$RECEIVER_URI" --json 'SHOW APPLIED CATALOG'
+```
+
+`APPLY CATALOG` prints the saved `epoch` and `revision`. After a disconnect or apply error, stop forwarding later pushes and query `SHOW APPLIED CATALOG` on the receiver. If it returns a saved position, resume WATCH CATALOG on the source with AFTER using that epoch and revision. In the CLI the equivalent is `watch --catalog --after <epoch:revision>`. If the position is null or the source sends resync, obtain a complete snapshot before sending more deltas or progress. An authorized `SHOW STATUS` also includes the saved position under `applied_catalog`.
+
+The server parses `APPLY GROUP $1 $2 …` but currently refuses it. Its numbered input syntax is `chunk-cli --uri "$RECEIVER_URI" --in first.resp --in 2=second.resp 'APPLY GROUP $1 $2'`.
+See the server's [APPLY reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/apply.md) for accepted messages, feature requirements and resume rules.
 
 ## If it fails
 

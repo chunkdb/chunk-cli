@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -144,6 +145,62 @@ func TestCatalogInventoryFlagWire(t *testing.T) {
 				t.Errorf("missing %q in %q", want, out.String())
 			}
 		}
+	}
+}
+
+func TestCatalogInventoryMarkerWire(t *testing.T) {
+	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":1\r\n")
+	event := func(revision int, whole, marker, extra string) string {
+		arity := "9"
+		if extra != "" {
+			arity = "10"
+		}
+		return ">" + arity + "\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) +
+			fmt.Sprintf(":%d\r\n:123\r\n_\r\n*0\r\n_\r\n", revision) + whole + watchWireBulk(marker) + extra
+	}
+	wire := start + event(1, "#t\r\n", "snapshot", "") + event(2, "#f\r\n", "delta", "_\r\n") +
+		event(3, "#f\r\n", "incomplete", "") + event(4, "#t\r\n", "delta", "")
+	for _, json := range []bool{false, true} {
+		uri, done := fakeMigrationServer(t, []string{"WATCH CATALOG"}, []string{wire})
+		args := []string{"--uri", uri, "watch", "--catalog"}
+		prefix := "marker = "
+		if json {
+			args = append(args, "--json")
+			prefix = `"marker":"`
+		}
+		var out, failure bytes.Buffer
+		code := run(args, strings.NewReader(""), &out, &failure)
+		waitSlotServer(t, done)
+		if code != 1 || strings.Count(out.String(), "\n") != 4 ||
+			!strings.Contains(failure.String(), "inventory flag and marker disagree") {
+			t.Fatal(code, out.String(), failure.String())
+		}
+		for _, marker := range []string{"snapshot", "delta", "incomplete"} {
+			if !strings.Contains(out.String(), prefix+marker) {
+				t.Errorf("missing %s in %q", marker, out.String())
+			}
+		}
+	}
+}
+
+func TestCatalogSchemaHistoryWire(t *testing.T) {
+	const null = "_\r\n"
+	data := watchWireMap("table", watchWireBulk("world"), "version", ":2\r\n",
+		"columns", "*1\r\n"+admissionColumn("n", "u8", 1), "chunk", "*2\r\n:2\r\n:2\r\n", "large", "*2\r\n:8\r\n:8\r\n",
+		"options", "%0\r\n", "epoch", watchWireBulk(watchEpoch), "dims", ":2\r\n", "chunk_columns", "*0\r\n",
+		"block_schema", watchWireBulk("AB"), "chunk_schema", watchWireBulk("C\x00"))
+	record := watchWireMap("kind", watchWireBulk("table"), "action", watchWireBulk("alter"), "name", watchWireBulk("world"), "table", null, "data", data)
+	start := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":1\r\n")
+	push := ">9\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) +
+		":2\r\n:123\r\n" + null + "*1\r\n" + record + null + "#f\r\n" + watchWireBulk("delta")
+	terminal := "-ERR INTERNAL reason=watch_feed_failed catalog feed failed\r\n"
+	uri, done := fakeMigrationServer(t, []string{"WATCH CATALOG"}, []string{start + push + terminal})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "watch", "--catalog", "--json", "--no-reconnect"}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 1 || !strings.Contains(out.String(), `"block_schema":"4142","chunk_schema":"4300"`) ||
+		!strings.Contains(failure.String(), "watch_feed_failed") {
+		t.Fatal(code, out.String(), failure.String())
 	}
 }
 

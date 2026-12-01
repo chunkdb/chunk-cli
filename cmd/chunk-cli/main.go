@@ -33,6 +33,7 @@ type globalOptions struct {
 	ChannelBinding chunkclient.ChannelBinding
 	Statement      statementOptions
 	SessionOptions map[string]chunkclient.Value
+	helloReply     *chunkclient.Value
 	NoRetry        bool
 }
 
@@ -70,6 +71,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 0
 		case "shell":
 			shell = true
+		case "hello":
+			if opts.Statement.hasIn() || opts.Statement.out != "" || opts.Statement.blocks || opts.Statement.newPasswordFile != "" {
+				return fail(errors.New("hello takes connection options and --json"))
+			}
+			opts.helloReply = new(chunkclient.Value)
 		}
 	}
 
@@ -157,7 +163,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_ = client.Close()
 	}()
 
-	if migrations != nil {
+	if opts.helloReply != nil {
+		err = printHelloReply(stdout, *opts.helloReply, opts.Statement)
+	} else if migrations != nil {
 		err = runMigrations(client, migrations, stdout, opts.Statement.json)
 	} else if strings.EqualFold(rest[0], "migrations") {
 		err = listMigrations(client, stdout, opts.Statement)
@@ -346,17 +354,28 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 		opts.ChannelBinding = mode
 		return err
 	})
-	fs.Func("hello-option", "HELLO key=value (repeatable; unknown values are bytes)", func(text string) error {
-		key, value, found := strings.Cut(text, "=")
-		key = strings.ToLower(key)
-		if !found || key == "" {
-			return errors.New("--hello-option needs key=value")
-		}
+	setHelloOption := func(key string, value chunkclient.Value) error {
 		if opts.SessionOptions == nil {
 			opts.SessionOptions = map[string]chunkclient.Value{}
 		}
 		if _, found := opts.SessionOptions[key]; found {
 			return fmt.Errorf("duplicate HELLO option %s", key)
+		}
+		opts.SessionOptions[key] = value
+		return nil
+	}
+	fs.Func("default-tag-file", "read the HELLO default_tag from a binary file", func(file string) error {
+		tag, err := readWriteTagFile(file)
+		if err != nil {
+			return fmt.Errorf("read default tag: %w", err)
+		}
+		return setHelloOption("default_tag", chunkclient.Value{Kind: chunkclient.KindBulk, Bulk: tag})
+	})
+	fs.Func("hello-option", "HELLO key=value (repeatable; unknown values are bytes)", func(text string) error {
+		key, value, found := strings.Cut(text, "=")
+		key = strings.ToLower(key)
+		if !found || key == "" {
+			return errors.New("--hello-option needs key=value")
 		}
 		v := chunkclient.Value{Kind: chunkclient.KindBulk, Bulk: []byte(value)}
 		if key == "statement_timeout_ms" {
@@ -374,12 +393,12 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 				return errors.New("block_value_lookup needs true or false")
 			}
 		}
-		opts.SessionOptions[key] = v
-		return nil
+		return setHelloOption(key, v)
 	})
 	fs.BoolVar(&opts.Statement.json, "json", false, "print replies as JSON")
 	fs.BoolVar(&opts.Statement.blocks, "blocks", false, "print the values of every present block of a chunk")
 	fs.Func("in", "send the file as parameter $1, or n=file as parameter $n; repeat for more", opts.Statement.addIn)
+	fs.Func("in-null", "send NULL as parameter $n; repeat for more", opts.Statement.addInNull)
 	fs.StringVar(&opts.Statement.out, "out", "", "write the reply's bytes to the file")
 	fs.StringVar(&opts.Statement.newPasswordFile, "new-password-file", "", "the password of CREATE USER / ALTER USER ... PASSWORD")
 
@@ -390,7 +409,7 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 }
 
 const shellHelp = `Type one CQL statement per line; exit or quit leaves the shell.
-A line may start with --json, --blocks, --in <file>, --in <n>=<file>,
+A line may start with --json, --blocks, --in <file>, --in <n>=<file>, --in-null <n>,
 --out <file> or --new-password-file <file>.
 
 Data
@@ -412,7 +431,9 @@ Users
   CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS
   PASSWORD and ADD PASSWORD take a password and send its verifier.
 Feeds
-  CREATE SLOT (including several areas, PARTITIONS and CHANNEL), DROP SLOT, SHOW SLOTS, APPLY $1
+  CREATE SLOT, DROP SLOT, SHOW SLOTS [ON table] [PREFIX 'name']
+  APPLY $1, APPLY CATALOG $1, SHOW APPLIED CATALOG
+  APPLY GROUP is accepted by the parser but unavailable on the server.
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
   Use --channel <name> to select commits by their published message channel.
   Use watch <table> --replication for WATCH REPLICATION.
@@ -424,7 +445,8 @@ Server
   PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], --out <file> BACKUP STREAM,
   RESTORE TABLE, RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION
-  HELLO and AUTH are handled when the CLI connects.
+  HELLO and AUTH are handled when the CLI connects. Use chunk-cli hello
+  to print the greeting reply.
 `
 
 func printUsage(w io.Writer) {
@@ -439,6 +461,7 @@ Usage:
   chunk-cli [options] backup --stream <file>
   chunk-cli [options] migrate <file>
   chunk-cli [options] migrations
+  chunk-cli [options] hello
   chunk-cli version | help
 
 Options:
@@ -457,10 +480,12 @@ Options:
                             bind the login to the TLS connection (default auto);
                             off for TLS that ends at a load balancer
   --hello-option <key=value> repeatable HELLO session option
+  --default-tag-file <file>  send the file bytes as the HELLO default_tag
   --json                    print replies as JSON
   --blocks                  print the values of every present block of a chunk
   --in <file>               send parameter $1; SET CHUNK needs known column types
   --in <n>=<file>           send parameter $n; repeat for several, from $1 on
+  --in-null <n>             send NULL as parameter $n
   --out <file>              save reply bytes (such as GET CHUNK or BACKUP STREAM)
   --new-password-file <file>
                             the password of CREATE USER <name> PASSWORD and

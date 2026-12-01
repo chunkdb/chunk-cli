@@ -31,7 +31,7 @@ func TestMultiAddressRoutesDeleteByFrom(t *testing.T) {
 
 func TestMultiAddressRejectsNodeLocalCommands(t *testing.T) {
 	statements := []string{
-		"CANCEL 17", "kill\tconnection 17", "SHOW CONNECTIONS", "SHOW STATUS", "SHOW METRICS",
+		"CANCEL 17", "kill\tconnection 17", "SHOW CONNECTIONS", "SHOW STATUS", "SHOW METRICS", "SHOW APPLIED CATALOG",
 		"RELOAD TLS", "FLUSH WAL", "PROMOTE TABLE world", "RECOVER TABLE world",
 		"APPLY $1", "BACKUP STREAM", "RESTORE TABLE world FROM 'backup'",
 	}

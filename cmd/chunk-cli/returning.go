@@ -115,15 +115,16 @@ func printReturning(w io.Writer, schema *chunkclient.Schema, info statementInfo,
 			fmt.Fprintf(&out, " %d", n)
 		}
 		out.WriteByte('\n')
+		values := make(orderedMap, 0, len(columns))
 		for i, column := range columns {
 			value := row.Items[dims+i]
 			if err := validateWatchValue(value, column); err != nil {
 				return bad(err.Error())
 			}
-			fields = append(fields, jsonField{column.Name, jsonValue(value, &column.Type)})
+			values = append(values, jsonField{column.Name, jsonValue(value, &column.Type)})
 			fmt.Fprintf(&out, "  %s = %s\n", column.Name, formatValue(value, &column.Type))
 		}
-		list = append(list, fields)
+		list = append(list, append(fields, jsonField{"values", values}))
 	}
 	if opts.json {
 		return writeJSON(w, orderedMap{{"applied", applied.Bool}, {"version", versionValue}, {"rows", list}})

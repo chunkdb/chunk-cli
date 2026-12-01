@@ -43,7 +43,17 @@ func validateStatementReply(statement string, words []string, info statementInfo
 	case "MIGRATE":
 		return chunkclient.ValidateMigration(reply)
 	case "APPLY":
-		return chunkclient.ValidateApply(reply)
+		_, tail := routingWord(statement)
+		kind, _ := routingWord(tail)
+		switch {
+		case strings.EqualFold(kind, "CATALOG"):
+			return chunkclient.ValidateFeedPosition("APPLY CATALOG", reply, false)
+		case strings.EqualFold(kind, "GROUP"):
+			// This server has no success shape for APPLY GROUP.
+			return nil
+		default:
+			return chunkclient.ValidateApply(reply)
+		}
 	case "CANCEL":
 		_, err := chunkclient.ParseConnectionControl("CANCEL", "cancelled", reply)
 		return err
@@ -57,6 +67,8 @@ func validateStatementReply(statement string, words []string, info statementInfo
 			return nil
 		}
 		switch strings.ToUpper(words[1]) {
+		case "APPLIED":
+			return chunkclient.ValidateFeedPosition("SHOW APPLIED CATALOG", reply, true)
 		case "TABLES":
 			return chunkclient.ValidateTables(reply)
 		case "USERS":

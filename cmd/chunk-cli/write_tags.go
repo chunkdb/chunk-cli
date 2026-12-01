@@ -54,17 +54,21 @@ func writeTagParameter(statement string) (index, offset int) {
 }
 
 func readWriteTagFile(file string) ([]byte, error) {
+	return readBoundedWriteFile(file, "TAG", maxWriteTagBytes)
+}
+
+func readBoundedWriteFile(file, clause string, limit int) ([]byte, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	tag, err := io.ReadAll(io.LimitReader(f, maxWriteTagBytes+1))
+	payload, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(tag) > maxWriteTagBytes {
-		return nil, fmt.Errorf("TAG takes at most %d bytes", maxWriteTagBytes)
+	if len(payload) > limit {
+		return nil, fmt.Errorf("%s takes at most %d bytes", clause, limit)
 	}
-	return tag, nil
+	return payload, nil
 }

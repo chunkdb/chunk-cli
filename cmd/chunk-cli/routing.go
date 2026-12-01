@@ -42,10 +42,12 @@ func routingPrefix(statement string) (table, local string) {
 	case equal(verb, "COMPACT") && equal(second, "TOMBSTONES"):
 		table, _ = routingWord(tail)
 		return table, ""
-	case equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"),
+	case equal(verb, "HELLO"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"),
 		equal(verb, "PROMOTE"), equal(verb, "RELOAD"), equal(verb, "FLUSH"),
 		equal(verb, "BACKUP"), equal(verb, "RESTORE"), equal(verb, "RECOVER"):
 		return "", verb
+	case equal(verb, "SHOW") && equal(second, "APPLIED"):
+		return "", "SHOW APPLIED CATALOG"
 	case equal(verb, "SHOW") && (equal(second, "CONNECTIONS") || equal(second, "STATUS") || equal(second, "METRICS")):
 		return "", "SHOW " + second
 	case equal(verb, "WATCH") && equal(second, "CATALOG"):

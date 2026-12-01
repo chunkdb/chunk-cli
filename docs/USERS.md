@@ -44,7 +44,7 @@ kind = 2
 `READ` permits reading and watching.
 `WRITE` also permits mutation.
 `ADMIN` also permits table, schema and slot administration.
-Grants may use `*` for all tables.
+Grants may use `*` for all tables or a scope such as `world_*` for a table name prefix. Grant MONITOR, BACKUP or REPLICATION on `*`.
 
 3. Remove access and delete the example user.
 
@@ -63,6 +63,14 @@ OK
 Logged in as the user, `ALTER USER bot ADD PASSWORD` adds a second password; the CLI computes its verifier with the salt and iteration count of the current one, which the login received.
 Both passwords log in until `ALTER USER bot DROP OLD VERIFIER`, so clients can move to the new one first.
 Another user, such as an administrator, cannot run ADD PASSWORD for bot: run `ALTER USER bot ADD VERIFIER $1` with a verifier computed from bot's salt instead, or `ALTER USER bot PASSWORD`.
+
+## Limit a user's sessions
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "ALTER USER bot LIMIT max_connections=4, statements_per_sec=100"
+```
+
+Set either limit on its own or both together as a user with MANAGES USERS. Use zero to remove a limit. An admission refusal reports `RATE_LIMITED` with `reason=max_connections` or `reason=statements_per_sec` and `retry_after_ms`.
 
 ## If it fails
 

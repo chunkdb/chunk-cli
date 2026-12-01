@@ -117,7 +117,7 @@ func TestWatchReconnectPreservesAfterIdentifiers(t *testing.T) {
 
 func TestCatalogWatchReconnectResumesAndRebuilds(t *testing.T) {
 	resync := ">5\r\n" + watchWireBulk("resync") + watchWireBulk(watchEpoch) + ":4\r\n_\r\n_\r\n"
-	snapshot := ">7\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) + ":4\r\n:123\r\n_\r\n*0\r\n_\r\n"
+	snapshot := ">8\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) + ":4\r\n:123\r\n_\r\n*0\r\n_\r\n#t\r\n"
 	uri, done := retryFixture(t, [][]retryExchange{
 		{{"WATCH CATALOG AFTER " + watchEpoch + " 1", "+OK " + watchEpoch + " 1\r\n" + fixtureProgressWire(2)}},
 		{{"WATCH CATALOG AFTER " + watchEpoch + " 2", "+OK " + watchEpoch + " 4\r\n" + resync}},
@@ -137,6 +137,40 @@ func TestCatalogWatchReconnectResumesAndRebuilds(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	waitSlotServer(t, done)
+}
+
+func TestCatalogWatchReconnectWaitsForCompleteSnapshot(t *testing.T) {
+	start := func(revision int) string {
+		return watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", fmt.Sprintf(":%d\r\n", revision))
+	}
+	event := func(revision int, marker string) string {
+		whole := "#f\r\n"
+		if marker == "snapshot" {
+			whole = "#t\r\n"
+		}
+		return ">9\r\n" + watchWireBulk("catalog") + watchWireBulk(watchEpoch) +
+			fmt.Sprintf(":%d\r\n:123\r\n_\r\n*0\r\n_\r\n", revision) + whole + watchWireBulk(marker)
+	}
+	resync := ">5\r\n" + watchWireBulk("resync") + watchWireBulk(watchEpoch) + ":4\r\n_\r\n_\r\n"
+	uri, done := retryFixture(t, [][]retryExchange{
+		{{"WATCH CATALOG AFTER " + watchEpoch + " 1", start(4) + resync + event(4, "incomplete") + event(5, "delta") + fixtureProgressWire(6)}},
+		{{"WATCH CATALOG", start(6) + event(6, "incomplete") + event(7, "delta") + fixtureProgressWire(8)}},
+		{{"WATCH CATALOG", start(8) + event(8, "snapshot") + event(9, "delta") + fixtureProgressWire(10)}},
+		{{"WATCH CATALOG AFTER " + watchEpoch + " 10", start(10) + fixtureProgressWire(11)}, {"UNWATCH", "+OK\r\n"}},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	watch, err := parseWatchArgs([]string{"--catalog", "--after", watchEpoch + ":1"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &retryProgressOutput{cancel: cancel, revision: 11}
+	err = runWatch(ctx, globalOptions{URI: uri, Timeout: time.Second}, watch, console{}, out)
+	waitSlotServer(t, done)
+	if err != nil || strings.Count(out.String(), "marker = incomplete") != 2 || strings.Count(out.String(), "marker = snapshot") != 1 ||
+		!strings.Contains(out.String(), "progress "+watchEpoch+":11\n") {
+		t.Fatal(err, out.String())
+	}
 }
 
 func TestAreaWatchReconnectUsesConfirmedAreas(t *testing.T) {

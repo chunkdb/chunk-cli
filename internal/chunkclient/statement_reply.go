@@ -364,6 +364,11 @@ func ParseCatalogRecord(kind, action, name string, table, data Value) (*Schema, 
 		if schema.Table != name {
 			return nil, fmt.Errorf("%s: table record has a different name", statement)
 		}
+		for _, key := range []string{"block_schema", "chunk_schema"} {
+			if value, found := data.Lookup(key); found && value.Kind != KindBulk {
+				return nil, fmt.Errorf("%s: invalid %s", statement, key)
+			}
+		}
 		return schema, nil
 	case "user":
 		if err := validateUser(statement, data); err != nil {

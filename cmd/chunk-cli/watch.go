@@ -800,12 +800,13 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 			continue
 		}
 		kind := string(push.Items[0].Bulk)
-		if watch.delivered != nil && watch.catalog && kind == "resync" {
-			// The next catalog push is the snapshot. Resume only once it was printed.
-			*watch.delivered = watchPosition{}
-		} else if watch.delivered != nil && (kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" || watch.catalog && kind == "catalog") {
-			revision, _ := push.Items[2].Uint64()
-			*watch.delivered = watchPosition{Epoch: string(push.Items[1].Bulk), Revision: revision}
+		if watch.delivered != nil {
+			if watch.catalog {
+				advanceCatalogPosition(watch.delivered, push)
+			} else if kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" {
+				revision, _ := push.Items[2].Uint64()
+				*watch.delivered = watchPosition{Epoch: string(push.Items[1].Bulk), Revision: revision}
+			}
 		}
 		if watch.slot != "" && (kind == "change" || kind == "chunks" || kind == "progress") {
 			lastRevision, _ = push.Items[2].Uint64() // validated by printWatchEvent
@@ -1172,11 +1173,9 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			return err
 		}
 		fmt.Fprintf(&out, "catalog revision %d time_ms %d", revision, timestamp)
-		if len(items) >= 8 {
-			if items[7].Kind != chunkclient.KindBool {
-				return errors.New("WATCH CATALOG: invalid whole inventory flag")
-			}
-			fmt.Fprintf(&out, " whole = %t", items[7].Bool)
+		inventory, err := catalogInventory(&out, items[7:])
+		if err != nil {
+			return err
 		}
 		if user != nil {
 			fmt.Fprintf(&out, " user %s", user)
@@ -1239,9 +1238,7 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			}
 		}
 		fields = append(fields, jsonField{"commit_time_ms", timestamp}, jsonField{"user", user}, jsonField{"events", events}, jsonField{"txn", txn})
-		if len(items) >= 8 {
-			fields = append(fields, jsonField{"whole", items[7].Bool})
-		}
+		fields = append(fields, inventory...)
 	default:
 		return fmt.Errorf("WATCH: unknown event %q", kind)
 	}

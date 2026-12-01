@@ -1,12 +1,71 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 )
+
+// catalogInventory decodes the optional inventory flag and the marker
+// appended by servers that distinguish an incomplete inventory from a delta.
+func catalogInventory(out *bytes.Buffer, fields []chunkclient.Value) (orderedMap, error) {
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	whole := fields[0]
+	if whole.Kind != chunkclient.KindBool {
+		return nil, errors.New("WATCH CATALOG: invalid whole inventory flag")
+	}
+	result := orderedMap{{"whole", whole.Bool}}
+	fmt.Fprintf(out, " whole = %t", whole.Bool)
+	if len(fields) > 1 {
+		if fields[1].Kind != chunkclient.KindBulk {
+			return nil, errors.New("WATCH CATALOG: invalid inventory marker")
+		}
+		marker := string(fields[1].Bulk)
+		switch marker {
+		case "snapshot", "delta", "incomplete":
+			if whole.Bool != (marker == "snapshot") {
+				return nil, errors.New("WATCH CATALOG: inventory flag and marker disagree")
+			}
+		default:
+			return result, nil
+		}
+		fmt.Fprintf(out, " marker = %s", formatValue(fields[1], nil))
+		result = append(result, jsonField{"marker", marker})
+	}
+	return result, nil
+}
+
+// advanceCatalogPosition uses only printed, validated catalog pushes. An
+// empty position requires a complete inventory before a resume is safe.
+func advanceCatalogPosition(delivered *watchPosition, push chunkclient.Value) {
+	items := push.Items
+	switch string(items[0].Bulk) {
+	case "resync":
+		*delivered = watchPosition{}
+		return
+	case "catalog":
+		if len(items) >= 9 && string(items[8].Bulk) == "incomplete" {
+			*delivered = watchPosition{}
+			return
+		}
+		if delivered.Epoch == "" && (len(items) < 8 || !items[7].Bool) {
+			return
+		}
+	case "progress":
+		if delivered.Epoch == "" {
+			return
+		}
+	default:
+		return
+	}
+	revision, _ := items[2].Uint64()
+	*delivered = watchPosition{Epoch: string(items[1].Bulk), Revision: revision}
+}
 
 // printCatalogEvent prints one push of WATCH CATALOG: a catalog event, a
 // progress event, or a resync followed by a fresh snapshot.

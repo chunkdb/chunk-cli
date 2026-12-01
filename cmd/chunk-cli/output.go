@@ -252,7 +252,11 @@ func printIndexes(out *bytes.Buffer, indexes []chunkclient.Index, indent string)
 		if index.Prefix != 0 {
 			fmt.Fprintf(out, " PREFIX %d", index.Prefix)
 		}
-		fmt.Fprintf(out, ") %s\n", index.State)
+		fmt.Fprintf(out, ") %s", index.State)
+		if index.State == "building" {
+			fmt.Fprintf(out, " (%d/%d chunks)", index.ChunksDone, index.ChunksTotal)
+		}
+		out.WriteByte('\n')
 	}
 }
 
@@ -299,6 +303,12 @@ func schemaJSON(reply chunkclient.Value, schema *chunkclient.Schema) orderedMap 
 			fields = append(fields, jsonField{key, schemaColumnsJSON(entry.Value, schema.Columns)})
 		case "chunk_columns":
 			fields = append(fields, jsonField{key, schemaColumnsJSON(entry.Value, schema.ChunkColumns)})
+		case "block_schema", "chunk_schema":
+			if entry.Value.Kind == chunkclient.KindBulk {
+				fields = append(fields, jsonField{key, hex.EncodeToString(entry.Value.Bulk)})
+			} else {
+				fields = append(fields, jsonField{key, jsonValue(entry.Value, nil)})
+			}
 		default:
 			fields = append(fields, jsonField{key, jsonValue(entry.Value, nil)})
 		}

@@ -37,6 +37,14 @@ func TestSecondaryIndexMetadataWire(t *testing.T) {
 		"by_value (v PREFIX 32) ready", `"prefix":32`)
 	extended := strings.Replace(index("_\r\n"), "%4\r\n", "%5\r\n", 1) + watchWireBulk("future") + "#t\r\n"
 	checkAdminReply(t, "DESCRIBE world", describe(extended, false), indexText, `"prefix":null,"state":"ready","future":true`)
+	building := func(total string) string {
+		return "*1\r\n" + watchWireMap("name", watchWireBulk("by_value"), "column", watchWireBulk("v"),
+			"prefix", "_\r\n", "state", watchWireBulk("building"), "chunks_done", ":14\r\n", "chunks_total", total)
+	}
+	checkAdminReply(t, "DESCRIBE world", describe(building(":20\r\n"), false),
+		"by_value (v) building (14/20 chunks)", `"state":"building","chunks_done":14,"chunks_total":20`)
+	checkBadAdminReply(t, "DESCRIBE world", describe(building(":13\r\n"), false), "chunks_done exceeds chunks_total")
+	checkBadAdminReply(t, "DESCRIBE world", describe(building("_\r\n"), false), "invalid or missing chunks_total")
 	catalog := func(revision, indexes string) string {
 		entry := watchWireMap("kind", watchWireBulk("table"), "action", watchWireBulk("alter"), "name", watchWireBulk("world"),
 			"table", "_\r\n", "data", describe(indexes, true))

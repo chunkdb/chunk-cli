@@ -69,6 +69,32 @@ func TestInSendsEveryNumberedParameter(t *testing.T) {
 	waitSlotServer(t, done)
 }
 
+func TestInNullAndEmptyParameterWire(t *testing.T) {
+	const statement = "SET BLOCK 0 0 IN world empty = $2, missing = $1"
+	file := migrationFile(t, "")
+	uri, done := fakeMigrationServer(t, []string{statement, "$-1", "$0", ""}, []string{"", "", "", ":9\r\n"})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--in", "2=" + file, "--in-null", "1", statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 0 || out.String() != "9\n" || failure.Len() != 0 {
+		t.Fatal(code, out.String(), failure.String())
+	}
+	opts, _, err := parseLineOptions("--in-null 1 "+statement, statementOptions{in: "global"})
+	if err != nil || opts.in != "" || !opts.inNull[1] {
+		t.Fatal(opts, err)
+	}
+	if err := opts.addIn(file); err == nil {
+		t.Fatal("accepted file for an existing NULL parameter")
+	}
+	var other statementOptions
+	if err := other.addIn(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.addInNull("1"); err == nil {
+		t.Fatal("accepted NULL for an existing file parameter")
+	}
+}
+
 func TestTransactionRefusesNumberedIn(t *testing.T) {
 	var out, failure bytes.Buffer
 	got := run([]string{"--uri", "chunk://127.0.0.1:1", "--no-retry", "--in", "t.cql", "--in", "2=x.bin", "transaction"}, strings.NewReader(""), &out, &failure)

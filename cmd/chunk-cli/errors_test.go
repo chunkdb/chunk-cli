@@ -39,6 +39,51 @@ func TestBudgetErrorWire(t *testing.T) {
 	}
 }
 
+func TestLostScanHistoryWire(t *testing.T) {
+	const statement = "SCAN CHUNKS FROM world SINCE 1"
+	const message = "requested scan history is no longer retained"
+	for _, tc := range []struct {
+		wire, text, json string
+	}{
+		{"floor=7 epoch=" + watchEpoch, "epoch=" + watchEpoch + " floor=7",
+			`"epoch":"` + watchEpoch + `","floor":7`},
+		{"floor=18446744073709551614 epoch=" + watchEpoch + " current=18446744073709551615",
+			"current=18446744073709551615 epoch=" + watchEpoch + " floor=18446744073709551614",
+			`"current":"18446744073709551615","epoch":"` + watchEpoch + `","floor":"18446744073709551614"`},
+	} {
+		wire := "-ERR RESYNC_REQUIRED reason=history_lost " + tc.wire + " " + message + "\r\n"
+		for _, json := range []bool{false, true} {
+			uri, done := fakeMigrationServer(t, []string{statement}, []string{wire})
+			args := []string{"--uri", uri}
+			want := "error: RESYNC_REQUIRED " + tc.text + " reason=history_lost " + message + "\n"
+			if json {
+				args = append(args, "--json")
+				want = `{"error":{"code":"RESYNC_REQUIRED","class":"fatal","reason":"history_lost","keys":{` +
+					tc.json + `,"reason":"history_lost"},"message":"` + message + `"}}` + "\n"
+			}
+			var out, failure bytes.Buffer
+			code := run(append(args, statement), strings.NewReader(""), &out, &failure)
+			waitSlotServer(t, done)
+			if code != 1 || out.Len() != 0 || failure.String() != want {
+				t.Fatal(code, out.String(), failure.String())
+			}
+		}
+	}
+}
+
+func TestErrorFutureKeyRemainsStringWire(t *testing.T) {
+	const statement = "SCAN CHUNKS FROM world SINCE 1"
+	const wire = "-ERR RESYNC_REQUIRED reason=history_lost floor=7 epoch=" + watchEpoch +
+		" future_key=2 requested scan history is no longer retained\r\n"
+	uri, done := fakeMigrationServer(t, []string{statement}, []string{wire})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--json", statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), `"floor":7,"future_key":"2"`) {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
 func TestParameterFrameDeadlineWire(t *testing.T) {
 	const statement = "SET BLOCK 0 0 IN world n = 1 PUBLISH 'orders' $1"
 	const wire = "-ERR PROTOCOL reason=protocol incomplete parameter frame\r\n"
