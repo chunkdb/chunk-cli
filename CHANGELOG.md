@@ -7,10 +7,12 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Added
+- Print the accepted greeting with `hello`, take binary HELLO tags with `--default-tag-file`, and send NULL parameter frames with `--in-null <n>`. Part of chunkdb/chunkdb#151.
 - Print typed rows and cursors for GET BLOCKS WHERE by value, including full-width pages. Reject duplicate page keys and accept trailing row extensions. Support ALLOW SCAN and the boolean HELLO option for large rectangular lookups. Route index statements by their named table and display index definitions and build progress. Part of chunkdb/chunkdb#151.
 - Join a durable slot as a member with `watch --member`, print the assignment, qualify ACKs by generation and reuse the returned connection to refresh projections and rejoin after rebalance. Part of chunkdb/chunkdb#151.
 
 ### Changed
+- Validate catalog apply positions and display catalog snapshot markers, binary schema histories, building index progress, and exact lost-history floors. Validate binary SET CHUNK input at its numbered parameter even when PUBLISH or TAG uses a lower number. Part of chunkdb/chunkdb#151.
 - Accept binary tags on shell BEGIN, reject tag files above 256 bytes locally, preserve typed RETURNING output and chunk import checks with TAG, and print tags in text change events. Part of chunkdb/chunkdb#151.
 - Validate PROMOTE TABLE lineage, WAL archive bytes and availability in SHOW TABLE STATS, and commit-time bounds in SHOW STATUS. Part of chunkdb/chunkdb#151.
 - Accept ordered endpoint lists in the URI or with repeated `--endpoint` flags. Discover the serving primary for a table, reconnect the shell and table watches after failover, and preserve the error from any failed write. An interrupted shell transaction requires ROLLBACK before the shell accepts further statements. Node-local commands require a single endpoint. Part of chunkdb/chunkdb#155.
@@ -42,6 +44,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Validate statement replies in text and JSON, including aggregate results, scan pages, user and connection listings, catalog records, backups, and restores. The shell help lists all statements and their CLI forms. Part of chunkdb/chunkdb#151.
 
 ### Documentation
+- Map the server's CQL statements, options, and reply shapes to their CLI forms. Document how to send table and catalog replication pushes. Part of chunkdb/chunkdb#151.
 - Show how to read several tables at one transaction snapshot, explain when independent block edits can commit, and document immediate slot takeover and common backup cuts. Part of chunkdb/chunkdb#151.
 - Follow the server's rights and statements: BACKUP TO takes `BACKUP` or `MANAGES USERS` and RESTORE TABLE restores one table online, `migrations` lists the records within your rights, transactions list every statement they allow, and the shell rolls back a conflict itself. Part of chunkdb/chunkdb#151.
 - CONNECTION.md says `statement_timeout_ms` is applied, COMMANDS.md says `--uri` defaults to `chunk://127.0.0.1:4242/`, and the watch synopsis lists `--columns`, `--no-before`, `--chunks`, `--takeover`, `--ack-timeout-ms` and `--no-reconnect`. Part of #45.

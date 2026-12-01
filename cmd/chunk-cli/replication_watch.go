@@ -22,7 +22,7 @@ func printReplicationEvent(w io.Writer, push chunkclient.Value, json bool) (watc
 	var position watchPosition
 	payload := chunkclient.Value{Kind: chunkclient.KindMap}
 	if kind == "schema" {
-		if len(items) != 2 {
+		if len(items) < 2 {
 			return position, errors.New("WATCH REPLICATION: invalid schema push")
 		}
 		epoch, revision, err := chunkclient.WatchPositionMap(items[1])
@@ -82,9 +82,10 @@ func replicationPayload(kind string, revision uint64, fields []chunkclient.Value
 	default:
 		return nil, fmt.Errorf("WATCH REPLICATION: unexpected %q event", kind)
 	}
-	if len(fields) != len(names) {
+	if len(fields) < len(names) {
 		return nil, fmt.Errorf("WATCH REPLICATION: invalid %s push length", kind)
 	}
+	fields = fields[:len(names)]
 	result := make([]chunkclient.MapEntry, len(fields))
 	for i, name := range names {
 		value := fields[i]
@@ -249,13 +250,11 @@ func replicationSchema(push chunkclient.Value, json bool) ([]chunkclient.MapEntr
 	if err != nil {
 		return nil, err
 	}
-	if err := validateColumnDefaults("WATCH REPLICATION", columns, true); err != nil {
-		return nil, err
-	}
-	if err := validateColumnDefaults("WATCH REPLICATION", metadata.chunkColumns, false); err != nil {
-		return nil, err
-	}
 	schema := push.Items[1]
+	if err := validateSchemaOutput("WATCH REPLICATION", schema,
+		&chunkclient.Schema{Columns: columns, ChunkColumns: metadata.chunkColumns}); err != nil {
+		return nil, err
+	}
 	checks, _ := schema.Lookup("checks")
 	steps, _ := schema.Lookup("step")
 	if checks.Kind != chunkclient.KindArray || steps.Kind != chunkclient.KindArray {
@@ -293,12 +292,42 @@ func replicationSchema(push chunkclient.Value, json bool) ([]chunkclient.MapEntr
 		switch string(field.Key.Bulk) {
 		case "epoch", "revision":
 			continue
+		case "columns":
+			field.Value = replicationColumnDefaults(field.Value, columns, json)
+		case "chunk_columns":
+			field.Value = replicationColumnDefaults(field.Value, metadata.chunkColumns, json)
 		case "step":
 			field.Value = steps
 		}
 		result = append(result, field)
 	}
 	return result, nil
+}
+
+// The column maps use typed reply values. Only step defaults and mutation
+// rows use parameter encoding.
+func replicationColumnDefaults(value chunkclient.Value, columns []chunkclient.Column, json bool) chunkclient.Value {
+	value.Items = append([]chunkclient.Value(nil), value.Items...)
+	for i, column := range columns {
+		if column.Default.Kind != chunkclient.KindBulk || column.HasCommitTimeDefault() {
+			continue
+		}
+		row := value.Items[i]
+		row.Map = append([]chunkclient.MapEntry(nil), row.Map...)
+		for j, field := range row.Map {
+			if string(field.Key.Bulk) != "default" {
+				continue
+			}
+			text := formatValue(column.Default, &column.Type)
+			if json {
+				text = jsonValue(column.Default, &column.Type).(string)
+			}
+			row.Map[j].Value = chunkclient.Value{Kind: chunkclient.KindSimple, Text: text}
+			break
+		}
+		value.Items[i] = row
+	}
+	return value
 }
 
 func replicationCheck(check chunkclient.Value) bool {

@@ -23,9 +23,11 @@ func TestReplicationWatchWire(t *testing.T) {
 	columnStep := watchWireMap("kind", watchWireBulk("retype"), "column_id", ":1\r\n",
 		"default", watchWireBulk("a\x00\x00\x00\x00\x00\x00\x00"), "conversion", watchWireBulk("exact"))
 	checkStep := watchWireMap("kind", watchWireBulk("add_check"), "check", check)
+	bytesColumn := watchWireMap("id", ":2\r\n", "name", watchWireBulk("text"), "type", watchWireBulk("bytes(8)"),
+		"null", "#t\r\n", "required", "#f\r\n", "default", watchWireBulk("AB"))
 	schema := ">2\r\n" + watchWireBulk("schema") + watchWireMap(
 		"epoch", identity, "revision", ":2\r\n", "schema_version", ":7\r\n", "dims", ":3\r\n",
-		"columns", "*2\r\n"+admissionColumn("n", "u8", 1)+strings.Replace(admissionColumn("text", "text(8)", 2), watchWireBulk("null")+"#f\r\n", watchWireBulk("null")+"#t\r\n", 1),
+		"columns", "*2\r\n"+admissionColumn("n", "u8", 1)+bytesColumn,
 		"chunk_columns", "*2\r\n"+admissionColumn("flag", "bool", 1)+strings.Replace(admissionColumn("label", "text(8)", 2), watchWireBulk("null")+"#f\r\n", watchWireBulk("null")+"#t\r\n", 1),
 		"checks", "*1\r\n"+check, "step", "*2\r\n"+columnStep+checkStep)
 	// feed_protocol.cpp emits parameter-encoded rows and opaque forms.
@@ -38,7 +40,7 @@ func TestReplicationWatchWire(t *testing.T) {
 	commit := header + ":" + revision + "\r\n:123\r\n" + watchWireBulk("replicator") + ":7\r\n*1\r\n" + rows + null + null + null
 	transaction := header + ":9007199254740993\r\n:124\r\n" + null + ":7\r\n*2\r\n" + form + empty + null + null + null
 	collect := ">4\r\n" + watchWireBulk("collect") + identity + ":9007199254740994\r\n*1\r\n*5\r\n:1\r\n:0\r\n:3\r\n:9007199254740993\r\n:124\r\n"
-	compact := ">4\r\n" + watchWireBulk("compact") + identity + ":9007199254740995\r\n:" + revision + "\r\n"
+	compact := ">5\r\n" + watchWireBulk("compact") + identity + ":9007199254740995\r\n:" + revision + "\r\n" + null
 	progress := ">3\r\n" + watchWireBulk("progress") + identity + ":9007199254740996\r\n"
 	resync := ">5\r\n" + watchWireBulk("resync") + identity + ":9007199254740997\r\n" + null + null
 	for _, mode := range []string{"text", "json"} {
@@ -59,7 +61,7 @@ func TestReplicationWatchWire(t *testing.T) {
 			if mode == "json" {
 				expected = []string{
 					`"type":"start"`, `"type":"schema"`, `"checks":[{"name":"live","expression":"n = 1"}]`,
-					`"default":"6100000000000000","conversion":"exact"`, `"kind":"add_check"`,
+					`"default":"6100000000000000","conversion":"exact"`, `"kind":"add_check"`, `"default":"4142"`,
 					`"type":"replication"`, `"revision":"` + revision + `"`,
 					`[-1,0,3,"` + revision + `","rows",[[[-2,0,3,["4100000000000000",null]]],["01","7a"]]]`,
 					`[0,0,3,"9007199254740993","form","` + formHex + `"],[1,0,3,"9007199254740993","form",null]`,
@@ -69,7 +71,7 @@ func TestReplicationWatchWire(t *testing.T) {
 				}
 			} else {
 				expected = []string{"start " + watchEpoch + ":1", "schema " + watchEpoch + ":2", "replication " + watchEpoch + ":" + revision,
-					"x'4100000000000000'", "x'7a'", "x'" + formHex + "'", "collect " + watchEpoch + ":9007199254740994", "before = " + revision,
+					"default = x'4142'", "x'4100000000000000'", "x'7a'", "x'" + formHex + "'", "collect " + watchEpoch + ":9007199254740994", "before = " + revision,
 					"progress " + watchEpoch + ":9007199254740996", "resync " + watchEpoch + ":9007199254740997"}
 			}
 			for _, want := range expected {

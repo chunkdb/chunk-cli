@@ -68,6 +68,9 @@ func (t *shellTxn) control(client *chunkclient.Client, control txnControl, state
 		if len(files) != 1 || chunkclient.ParameterCount(statement) != 1 {
 			return errors.New("BEGIN TAG takes one parameter from --in")
 		}
+		if files[0] == "" {
+			return errors.New("BEGIN TAG takes bytes from --in")
+		}
 		data, err := readWriteTagFile(files[0])
 		if err != nil {
 			return fmt.Errorf("read %s: %w", files[0], err)

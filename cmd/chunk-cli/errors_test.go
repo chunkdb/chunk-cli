@@ -20,6 +20,10 @@ func TestBudgetErrorWire(t *testing.T) {
 		{"BUSY reason=input_budget", `"reason":"input_budget"`, "backoff", 4},
 		{"BUSY reason=large_chunk_cache_full", `"reason":"large_chunk_cache_full"`, "backoff", 4},
 		{"CONFLICT reason=history_limit", `"reason":"history_limit"`, "rerun", 3},
+		{"RESYNC_REQUIRED reason=history_lost floor=7 epoch=" + watchEpoch,
+			`"floor":7`, "fatal", 1},
+		{"RESYNC_REQUIRED reason=history_lost floor=18446744073709551615 epoch=" + watchEpoch + " current=9 future_key=2",
+			`"floor":"18446744073709551615","future_key":"2"`, "fatal", 1},
 	} {
 		for _, json := range []bool{false, true} {
 			uri, done := fakeMigrationServer(t, []string{"SET BLOCK 0 0 IN world n = 1"}, []string{"-ERR " + tc.wire + " refused\r\n"})

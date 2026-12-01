@@ -84,6 +84,11 @@ func ValidateStatus(reply Value) error {
 			}
 		}
 	}
+	if position, found := reply.Lookup("applied_catalog"); found {
+		if err := ValidateFeedPosition("SHOW STATUS applied_catalog", position, true); err != nil {
+			return err
+		}
+	}
 	if archive, found := reply.Lookup("archive"); found {
 		return validateArchiveStatus(archive)
 	}

@@ -22,6 +22,7 @@ type statementOptions struct {
 	in string
 	// inMore holds the files of the parameters $2 and up, by number.
 	inMore map[int]string
+	inNull map[int]bool
 	// out is a file the reply's bytes are written to (a chunk form of GET
 	// CHUNK).
 	out string
@@ -335,7 +336,7 @@ func readColumnNames(tokens []string) ([]string, bool) {
 }
 
 // parseLineOptions takes the options at the start of a shell line
-// (`--json`, `--blocks`, `--in <file>`, `--out <file>`,
+// (`--json`, `--blocks`, `--in <file>`, `--in-null <n>`, `--out <file>`,
 // `--new-password-file <file>`) and returns them with the statement that
 // follows, unchanged.
 func parseLineOptions(line string, defaults statementOptions) (statementOptions, string, error) {
@@ -350,18 +351,25 @@ func parseLineOptions(line string, defaults statementOptions) (statementOptions,
 			opts.json = true
 		case "--blocks":
 			opts.blocks = true
-		case "--in", "--out", "--new-password-file":
+		case "--in", "--in-null", "--out", "--new-password-file":
 			file, remaining, _ := strings.Cut(after, " ")
 			if file == "" {
+				if word == "--in-null" {
+					return opts, "", errors.New("--in-null needs a parameter number")
+				}
 				return opts, "", fmt.Errorf("%s needs a file", word)
 			}
 			switch word {
-			case "--in":
+			case "--in", "--in-null":
 				if !lineIn {
-					// A line's own --in replaces the global ones.
-					opts.in, opts.inMore, lineIn = "", nil, true
+					// A line's own inputs replace the global ones.
+					opts.in, opts.inMore, opts.inNull, lineIn = "", nil, nil, true
 				}
-				if err := opts.addIn(file); err != nil {
+				add := opts.addIn
+				if word == "--in-null" {
+					add = opts.addInNull
+				}
+				if err := add(file); err != nil {
 					return opts, "", err
 				}
 			case "--out":
@@ -427,7 +435,7 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 		}
 		tagIndex, _ := writeTagParameter(statement)
 		var tag []byte
-		if tagIndex > 0 && tagIndex <= len(files) {
+		if tagIndex > 0 && tagIndex <= len(files) && files[tagIndex-1] != "" {
 			tag, err = readWriteTagFile(files[tagIndex-1])
 			if err != nil {
 				return fmt.Errorf("read %s: %w", files[tagIndex-1], err)
@@ -437,9 +445,11 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 		for i, file := range files {
 			var data []byte
 			switch {
+			case file == "":
+				// A nil frame is the protocol's NULL parameter.
 			case i+1 == tagIndex:
 				data = tag
-			case i == 0 && rawChunk:
+			case rawChunk && i+1 == shape.parameter:
 				data, err = readChunkImport(client, shape.table, file, shape.columns...)
 			default:
 				data, err = os.ReadFile(file)
@@ -608,11 +618,11 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 	}
 }
 
-// hasIn reports whether any --in file was given.
 // maxInParameter is the largest parameter number the server accepts.
 const maxInParameter = 65535
 
-func (o statementOptions) hasIn() bool { return o.in != "" || len(o.inMore) > 0 }
+// hasIn reports whether any parameter input was given.
+func (o statementOptions) hasIn() bool { return o.in != "" || len(o.inMore) > 0 || len(o.inNull) > 0 }
 
 // addIn records an --in value: a file for the parameter $1, or n=file for the
 // parameter $n.
@@ -632,6 +642,9 @@ func (o *statementOptions) addIn(spec string) error {
 	if file == "" {
 		return errors.New("--in needs a file")
 	}
+	if o.inNull[number] {
+		return fmt.Errorf("--in gives parameter $%d twice", number)
+	}
 	if number == 1 {
 		if o.in != "" {
 			return errors.New("--in gives parameter $1 twice")
@@ -649,19 +662,40 @@ func (o *statementOptions) addIn(spec string) error {
 	return nil
 }
 
-// inFiles returns the --in files in parameter order; they must number $1 up
-// without a gap.
+// addInNull records a NULL frame for the given parameter number.
+func (o *statementOptions) addInNull(spec string) error {
+	number, err := strconv.ParseUint(spec, 10, 16)
+	if err != nil || number == 0 {
+		return fmt.Errorf("--in-null needs a parameter number from 1 to %d", maxInParameter)
+	}
+	n := int(number)
+	if n == 1 && o.in != "" || o.inMore[n] != "" || o.inNull[n] {
+		return fmt.Errorf("--in-null gives parameter $%d twice", n)
+	}
+	if o.inNull == nil {
+		o.inNull = make(map[int]bool)
+	}
+	o.inNull[n] = true
+	return nil
+}
+
+// inFiles returns the inputs in parameter order, using an empty path for NULL.
 func (o statementOptions) inFiles() ([]string, error) {
-	files := []string{o.in}
+	last := 1
 	for number := range o.inMore {
-		for len(files) < number {
-			files = append(files, "")
-		}
-		files[number-1] = o.inMore[number]
+		last = max(last, number)
+	}
+	for number := range o.inNull {
+		last = max(last, number)
+	}
+	files := make([]string, last)
+	files[0] = o.in
+	for number, file := range o.inMore {
+		files[number-1] = file
 	}
 	for i, file := range files {
-		if file == "" {
-			return nil, fmt.Errorf("--in gives parameters up to $%d but not $%d", len(files), i+1)
+		if file == "" && !o.inNull[i+1] {
+			return nil, fmt.Errorf("inputs give parameters up to $%d but not $%d", len(files), i+1)
 		}
 	}
 	return files, nil

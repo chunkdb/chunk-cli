@@ -49,6 +49,7 @@ TLS protects statements and replies.
 For a certificate with a different name, set `--tls-server-name <name>`.
 `--tls-ca <file>` verifies the server with the PEM CA certificates in that file, such as a private CA or a self-signed server certificate, instead of the system roots.
 `--tls-insecure` accepts an untrusted certificate, including local self-signed certificates.
+On a server with a TLS listener, an administrator can run `chunk-cli --uri "$CHUNKDB_URI" "RELOAD TLS"` after replacing its certificate and key files.
 
 Over `chunks://` the CLI binds the login to the TLS connection, so a login relayed by something that ends TLS in between fails with `AUTH_FAILED reason=channel_binding`, even with `--tls-insecure`.
 Set `--channel-binding off` when a load balancer in front of the server ends TLS.
@@ -66,8 +67,9 @@ One-shot statements and interactive shell statements are not retried.
 Use repeated `--hello-option key=value` flags before the command.
 For example, `--hello-option client_name=importer` names the connection.
 `statement_timeout_ms` accepts unsigned milliseconds. `block_value_lookup` accepts `true` or `false`. Other values are sent as bytes. `default_tag` accepts at most 256 bytes.
+Use `--default-tag-file tag.bin` for a binary tag, including bytes that cannot be passed in an argument.
 
-HELLO reports applied options in `options` and unapplied options, including unknown names, in `not_applied`.
+Run `chunk-cli --uri "$CHUNKDB_URI" --json hello` to print the handshake reply for that connection, including applied `options`, `not_applied` reasons, `features`, and `limits`. In JSON the applied binary `default_tag` uses hex.
 The server applies `client_name` and `statement_timeout_ms`. It applies `default_tag` when the data directory has `write_tags` enabled. Otherwise it reports `feature_disabled` for `default_tag` in `not_applied`. Reconnect after enabling the feature to apply the tag.
 `features` lists supported protocol capabilities. For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
 Set `--hello-option block_value_lookup=true` to require explicit scan permission for large rectangular GET BLOCKS WHERE without a usable index. See [Find blocks by value](COMMANDS.md#find-blocks-by-value) and the server's [HELLO capabilities](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/hello-features.md).
@@ -88,7 +90,7 @@ For several addresses, a table watch routes by its named table. When omitted, th
 Other commands use `--table`, then the URI path, then the table named by a data statement, DESCRIBE, CREATE INDEX or DROP INDEX.
 The shell requires an explicit routing table. A transaction file can infer it from its statements. Data statements on a routed connection must name the same table.
 Use a single address for transactions spanning several tables.
-Routed connections reject node-local commands, including from the shell. Use a single address for SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
+Routed connections reject node-local commands, including from the shell. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
 A single-address URI keeps its direct connection behavior.
 
 For each address the CLI logs in with HELLO 3 and checks the advertised `failover` capability and replication metadata.

@@ -20,18 +20,20 @@ func rawChunkTable(statement string) (string, bool) {
 }
 
 type rawChunkShape struct {
-	table   string
-	columns []string
-	dims    int
+	table     string
+	columns   []string
+	dims      int
+	parameter int
 }
 
 var chunkWritePrefix = regexp.MustCompile(`(?i)^[ \t]*SET[ \t]+CHUNK\b`)
 
 func rawChunkShapeOf(statement string) (rawChunkShape, bool) {
+	fullStatement := statement
 	if _, offset := writeTagParameter(statement); offset != 0 {
 		statement = statement[:offset]
 	}
-	// Keep chunk-form admission for parameter 1 when PUBLISH adds its own
+	// Keep chunk-form admission when PUBLISH adds its own
 	// literal or parameter. The server validates the message clause.
 	if strings.ContainsRune(statement, '\'') && chunkWritePrefix.MatchString(statement) {
 		tokens := replyTokenPattern.FindAllStringIndex(statement, -1)
@@ -78,10 +80,11 @@ func rawChunkShapeOf(statement string) (rawChunkShape, bool) {
 	if i >= len(words) || !strings.HasPrefix(words[i], "$") {
 		return bad()
 	}
-	index, err := strconv.ParseUint(words[i][1:], 10, 64)
-	if err != nil || index != 1 {
+	index, err := strconv.ParseUint(words[i][1:], 10, 16)
+	if err != nil || index == 0 || index > 1 && int(index) > chunkclient.ParameterCount(fullStatement) {
 		return bad()
 	}
+	shape.parameter = int(index)
 	i++
 	if i == len(words) {
 		return shape, true

@@ -73,15 +73,23 @@ func isEndedWatchAck(err error) bool {
 }
 
 func WatchPositionMap(reply Value) (string, uint64, error) {
-	if err := validateReplyFields("WATCH position", reply,
-		replyField{"epoch", replyEpoch, false}, replyField{"revision", replyUint, false},
-	); err != nil {
+	if err := ValidateFeedPosition("WATCH position", reply, false); err != nil {
 		return "", 0, err
 	}
 	epoch, _ := reply.Lookup("epoch")
 	revision, _ := reply.Lookup("revision")
 	number, _ := revision.Uint64()
 	return string(epoch.Bulk), number, nil
+}
+
+// ValidateFeedPosition checks a stream position or an applied catalog cut.
+func ValidateFeedPosition(statement string, reply Value, nullable bool) error {
+	if nullable && reply.Kind == KindNull {
+		return nil
+	}
+	return validateReplyFields(statement, reply,
+		replyField{"epoch", replyEpoch, false}, replyField{"revision", replyUint, false},
+	)
 }
 
 // ReplaceWatchAreas sends an already parsed WATCH AREA command. The watch

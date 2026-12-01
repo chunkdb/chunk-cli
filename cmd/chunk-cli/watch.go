@@ -1172,11 +1172,9 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			return err
 		}
 		fmt.Fprintf(&out, "catalog revision %d time_ms %d", revision, timestamp)
-		if len(items) >= 8 {
-			if items[7].Kind != chunkclient.KindBool {
-				return errors.New("WATCH CATALOG: invalid whole inventory flag")
-			}
-			fmt.Fprintf(&out, " whole = %t", items[7].Bool)
+		inventory, err := catalogInventory(&out, items[7:])
+		if err != nil {
+			return err
 		}
 		if user != nil {
 			fmt.Fprintf(&out, " user %s", user)
@@ -1239,9 +1237,7 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			}
 		}
 		fields = append(fields, jsonField{"commit_time_ms", timestamp}, jsonField{"user", user}, jsonField{"events", events}, jsonField{"txn", txn})
-		if len(items) >= 8 {
-			fields = append(fields, jsonField{"whole", items[7].Bool})
-		}
+		fields = append(fields, inventory...)
 	default:
 		return fmt.Errorf("WATCH: unknown event %q", kind)
 	}

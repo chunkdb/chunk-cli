@@ -68,6 +68,45 @@ func TestChunkModelRawReplacementAfterQuotaReduction(t *testing.T) {
 	}
 }
 
+func TestChunkModelRawImportNumberedFormWire(t *testing.T) {
+	const statement = "SET CHUNK 0 0 0 IN world $2 IF ABSENT PUBLISH 'events' $3 TAG $1"
+	form := outputModelForm(t)
+	file := migrationFile(t, string(form))
+	tag := migrationFile(t, "tag")
+	message := migrationFile(t, "message")
+	uri, done := rawAdmissionServer(t, func(conn net.Conn, r *bufio.Reader) error {
+		if err := expectSlotLine(r, "DESCRIBE world"); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(conn, modelDescribeWire()); err != nil {
+			return err
+		}
+		if err := expectSlotLine(r, statement); err != nil {
+			return err
+		}
+		for _, frame := range [][]byte{[]byte("tag"), form, []byte("message")} {
+			if err := expectSlotLine(r, fmt.Sprintf("$%d", len(frame))); err != nil {
+				return err
+			}
+			body := make([]byte, len(frame)+2)
+			if _, err := io.ReadFull(r, body); err != nil {
+				return err
+			}
+			if !bytes.Equal(body[:len(frame)], frame) || string(body[len(frame):]) != "\r\n" {
+				return fmt.Errorf("changed parameter bytes")
+			}
+		}
+		_, err := io.WriteString(conn, ":10\r\n")
+		return err
+	})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--in", "2=" + file, "--in", "3=" + message, "--in", tag, statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 0 || out.String() != "10\n" || failure.Len() != 0 {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
 func describeOptionsWire(varMaxChunkBytes uint64, extra ...string) string {
 	return watchWireMap(append([]string{
 		"durability_mode", watchWireBulk("relaxed"),

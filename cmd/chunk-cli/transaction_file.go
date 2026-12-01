@@ -63,6 +63,9 @@ func runTransactionFile(ctx context.Context, opts globalOptions, args []string, 
 	if len(opts.Statement.inMore) > 0 {
 		return errors.New("transaction supports --json and --in <file>; numbered --in does not apply")
 	}
+	if len(opts.Statement.inNull) > 0 {
+		return errors.New("transaction takes a source file; --in-null is for statement parameters")
+	}
 	file := opts.Statement.in
 	if len(args) == 1 && file == "" {
 		file = args[0]

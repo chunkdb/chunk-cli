@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -268,6 +270,7 @@ func connectEndpoint(ctx context.Context, opts globalOptions, endpoint chunkuri.
 		URI: endpoint, Timeout: opts.Timeout, TLSInsecure: opts.TLSInsecure,
 		TLSServerName: opts.TLSServerName, TLSRootCAs: opts.TLSRootCAs,
 		ChannelBinding: opts.ChannelBinding, SessionOptions: opts.SessionOptions,
+		HelloReply: opts.helloReply,
 	})
 	if err != nil {
 		return nil, err
@@ -286,6 +289,24 @@ func connectEndpoint(ctx context.Context, opts globalOptions, endpoint chunkuri.
 		}
 	}
 	return client, nil
+}
+
+func printHelloReply(w io.Writer, reply chunkclient.Value, opts statementOptions) error {
+	for _, field := range reply.Map {
+		if formatValue(field.Key, nil) != "options" {
+			continue
+		}
+		for i, option := range field.Value.Map {
+			if formatValue(option.Key, nil) == "default_tag" {
+				text := hexLiteral(option.Value.Bulk)
+				if opts.json {
+					text = hex.EncodeToString(option.Value.Bulk)
+				}
+				field.Value.Map[i].Value = chunkclient.Value{Kind: chunkclient.KindSimple, Text: text}
+			}
+		}
+	}
+	return printReply(w, reply, opts)
 }
 
 // connectionCall cancels a pending exchange by closing its connection.

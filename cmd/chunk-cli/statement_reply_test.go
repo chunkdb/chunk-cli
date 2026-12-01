@@ -212,6 +212,53 @@ func TestApplyReplyWire(t *testing.T) {
 	}
 }
 
+func TestApplyCatalogReplyWire(t *testing.T) {
+	const payload = ">3\r\n$8\r\nprogress\r\n$32\r\n" + watchEpoch + "\r\n:8\r\n"
+	file := migrationFile(t, payload)
+	position := watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", "(18446744073709551615\r\n", "later", "#t\r\n")
+	for _, tc := range []struct {
+		statement, reply, want, failure string
+	}{
+		{"APPLY CATALOG $1", position, `{"epoch":"` + watchEpoch + `","revision":"18446744073709551615","later":true}`, ""},
+		{"apply catalog$1", "_\r\n", "", "APPLY CATALOG: expected a map"},
+		{"SHOW APPLIED CATALOG", "_\r\n", "null", ""},
+		{"SHOW APPLIED CATALOG", position, `{"epoch":"` + watchEpoch + `","revision":"18446744073709551615","later":true}`, ""},
+		{"SHOW APPLIED CATALOG", watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", "#t\r\n"), "", "invalid or missing revision"},
+	} {
+		commands := []string{tc.statement}
+		args := []string{"--json"}
+		if strings.HasPrefix(strings.ToUpper(tc.statement), "APPLY") {
+			commands = append(commands, fmt.Sprintf("$%d", len(payload)))
+			commands = append(commands, strings.Split(payload, "\r\n")...)
+			args = append(args, "--in", file)
+		}
+		replies := make([]string, len(commands))
+		replies[len(replies)-1] = tc.reply
+		uri, done := fakeMigrationServer(t, commands, replies)
+		var out, failure bytes.Buffer
+		code := run(append(args, "--uri", uri, tc.statement), strings.NewReader(""), &out, &failure)
+		waitSlotServer(t, done)
+		if tc.failure == "" && (code != 0 || out.String() != tc.want+"\n" || failure.Len() != 0) ||
+			tc.failure != "" && (code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), tc.failure)) {
+			t.Fatal(tc.statement, code, out.String(), failure.String())
+		}
+	}
+}
+
+func TestApplyGroupRefusalWire(t *testing.T) {
+	const statement = "APPLY GROUP $1 $2"
+	const wire = "-ERR INVALID_ARGUMENT reason=invalid_argument APPLY GROUP requires commit group replication, which is not available yet\r\n"
+	first, second := migrationFile(t, "a"), migrationFile(t, "b")
+	uri, done := fakeMigrationServer(t, []string{statement, "$1", "a", "$1", "b"}, []string{"", "", "", "", wire})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--json", "--in", first, "--in", "2=" + second, statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), `"code":"INVALID_ARGUMENT"`) ||
+		!strings.Contains(failure.String(), "APPLY GROUP requires commit group replication") {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
 func TestFrozenStatusWire(t *testing.T) {
 	flags := []string{"enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n"}
 	reason := "its slots' durable frontier stopped because storage failed"
@@ -232,6 +279,37 @@ func TestFrozenStatusWire(t *testing.T) {
 			t.Fatal(code, stdout.String(), stderr.String())
 		}
 	}
+}
+
+func TestAppliedCatalogStatusWire(t *testing.T) {
+	flags := watchWireMap("compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n", "enabled", "*0\r\n")
+	status := func(position string) string {
+		return watchWireMap("version", watchWireBulk("2.0"), "uptime_ms", ":1\r\n", "read_only", "#f\r\n",
+			"directory", flags, "tables", "*0\r\n", "fenced", "*0\r\n", "activation_pending", "#f\r\n",
+			"applied_catalog", position)
+	}
+	for _, position := range []string{"_\r\n", watchWireMap("epoch", watchWireBulk(watchEpoch), "revision", ":8\r\n")} {
+		uri, done := fakeMigrationServer(t, []string{"SHOW STATUS"}, []string{status(position)})
+		var out, failure bytes.Buffer
+		code := run([]string{"--uri", uri, "--json", "SHOW STATUS"}, strings.NewReader(""), &out, &failure)
+		waitSlotServer(t, done)
+		want := `"applied_catalog":null`
+		if position != "_\r\n" {
+			want = `"applied_catalog":{"epoch":"` + watchEpoch + `","revision":8}`
+		}
+		if code != 0 || !strings.Contains(out.String(), want) || failure.Len() != 0 {
+			t.Fatal(code, out.String(), failure.String())
+		}
+	}
+	checkBadAdminReply(t, "SHOW STATUS", status(watchWireMap("epoch", watchWireBulk("bad"), "revision", ":8\r\n")), "invalid or missing epoch")
+}
+
+func TestAggregateReplyExtensionWire(t *testing.T) {
+	const statement = "AGGREGATE CHUNK 0 0 FROM world COUNT(*), MAX(n)"
+	reply := watchWireMap("count(*)", ":1\r\n", "future", "#t\r\n", "max(n)", ":2\r\n")
+	checkAdminReply(t, statement, reply, "count(*) = 1\nfuture = true\nmax(n) = 2", `{"count(*)":1,"future":true,"max(n)":2}`)
+	checkBadAdminReply(t, statement, watchWireMap("count(*)", ":1\r\n", "future", "#t\r\n"), "missing result for max(n)")
+	checkBadAdminReply(t, statement, watchWireMap("count(*)", ":1\r\n", "count(*)", ":1\r\n", "max(n)", ":2\r\n"), "duplicate or out-of-order result")
 }
 
 func TestPublishReplyForms(t *testing.T) {

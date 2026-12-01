@@ -31,6 +31,8 @@ type Config struct {
 	// ChannelBindingAuto.
 	ChannelBinding ChannelBinding
 	SessionOptions map[string]Value
+	// HelloReply optionally receives the raw map after the greeting is accepted.
+	HelloReply *Value
 }
 
 // ProtocolVersion is the chunkdb protocol this client speaks.
@@ -93,6 +95,8 @@ type Client struct {
 	writer  *bufio.Writer
 	timeout time.Duration
 	info    *ServerInfo
+
+	helloReply *Value
 	// broken is the transport or framing error that left the connection
 	// unusable.
 	broken error
@@ -160,6 +164,7 @@ func DialContext(ctx context.Context, cfg Config) (*Client, error) {
 		reader:         bufio.NewReader(conn),
 		writer:         bufio.NewWriter(conn),
 		timeout:        cfg.Timeout,
+		helloReply:     cfg.HelloReply,
 	}, nil
 }
 
@@ -286,6 +291,9 @@ func (c *Client) acceptHello(reply Value, wantSignature string) (*ServerInfo, er
 		return nil, err
 	}
 	c.info = info
+	if c.helloReply != nil {
+		*c.helloReply = reply
+	}
 	return info, nil
 }
 

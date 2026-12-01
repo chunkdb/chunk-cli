@@ -4,10 +4,12 @@ import "fmt"
 
 // Index is a secondary index definition shared by DESCRIBE and WATCH CATALOG.
 type Index struct {
-	Name   string
-	Column string
-	State  string
-	Prefix uint64 // zero when the wire prefix is null
+	Name        string
+	Column      string
+	State       string
+	Prefix      uint64 // zero when the wire prefix is null
+	ChunksDone  uint64
+	ChunksTotal uint64
 }
 
 func parseIndexes(value Value) ([]Index, error) {
@@ -34,10 +36,29 @@ func parseIndexes(value Value) ([]Index, error) {
 				return nil, fmt.Errorf("%s: invalid index prefix length", statement)
 			}
 		}
-		if len(name.Bulk) == 0 || len(column.Bulk) == 0 || string(state.Bulk) != "ready" {
+		if len(name.Bulk) == 0 || len(column.Bulk) == 0 {
 			return nil, fmt.Errorf("%s: invalid index definition", statement)
 		}
-		indexes = append(indexes, Index{Name: string(name.Bulk), Column: string(column.Bulk), State: string(state.Bulk), Prefix: prefixBytes})
+		index := Index{Name: string(name.Bulk), Column: string(column.Bulk), State: string(state.Bulk), Prefix: prefixBytes}
+		switch index.State {
+		case "ready":
+		case "building":
+			if err := validateReplyFields(statement, item,
+				replyField{"chunks_done", replyUint, false}, replyField{"chunks_total", replyUint, false},
+			); err != nil {
+				return nil, err
+			}
+			done, _ := item.Lookup("chunks_done")
+			total, _ := item.Lookup("chunks_total")
+			index.ChunksDone, _ = done.Uint64()
+			index.ChunksTotal, _ = total.Uint64()
+			if index.ChunksDone > index.ChunksTotal {
+				return nil, fmt.Errorf("%s: chunks_done exceeds chunks_total", statement)
+			}
+		default:
+			return nil, fmt.Errorf("%s: invalid index state", statement)
+		}
+		indexes = append(indexes, index)
 	}
 	return indexes, nil
 }

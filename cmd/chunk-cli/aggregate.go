@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -52,13 +53,28 @@ func validateAggregate(statement string, reply chunkclient.Value) error {
 		}
 	}
 	if !byChunk {
-		if reply.Kind != chunkclient.KindMap || len(reply.Map) != len(functions) {
+		if reply.Kind != chunkclient.KindMap {
 			return bad("expected a map of the requested functions")
 		}
-		for i, entry := range reply.Map {
-			if entry.Key.Kind != chunkclient.KindBulk || string(entry.Key.Bulk) != functions[i] || !validAggregateResult(functions[i], entry.Value) {
-				return bad("invalid result for " + functions[i])
+		next := 0
+		for _, entry := range reply.Map {
+			if entry.Key.Kind != chunkclient.KindBulk {
+				return bad("expected a bulk string result key")
 			}
+			name := string(entry.Key.Bulk)
+			if next == len(functions) || name != functions[next] {
+				if slices.Contains(functions, name) {
+					return bad("duplicate or out-of-order result for " + name)
+				}
+				continue
+			}
+			if !validAggregateResult(name, entry.Value) {
+				return bad("invalid result for " + name)
+			}
+			next++
+		}
+		if next != len(functions) {
+			return bad("missing result for " + functions[next])
 		}
 		return nil
 	}

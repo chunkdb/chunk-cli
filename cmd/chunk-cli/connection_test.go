@@ -24,6 +24,44 @@ func primaryHello(role, readOnly string) retryExchange {
 	return retryExchange{"HELLO 3", hello}
 }
 
+func TestHelloCommandWire(t *testing.T) {
+	tag := migrationFile(t, "\x00A")
+	reply := watchWireMap(
+		"protocol", ":3\r\n", "server_version", watchWireBulk("2.0"), "max_line_bytes", ":65536\r\n",
+		"max_parameters", ":65535\r\n", "max_area_chunks", ":4096\r\n", "max_response_bytes", ":67108864\r\n",
+		"max_scan_limit", ":1024\r\n", "server_signature", "_\r\n", "connection_id", ":1\r\n",
+		"features", "*3\r\n"+watchWireBulk("protocol_foundation")+watchWireBulk("write_tags")+watchWireBulk("future_feature"),
+		"options", watchWireMap("statement_timeout_ms", ":0\r\n", "default_tag", watchWireBulk("\x00A")),
+		"not_applied", "%0\r\n", "idle_timeout_ms", ":60000\r\n",
+		"limits", watchWireMap("max_area_chunks", ":4096\r\n", "max_area_response_bytes", ":67108864\r\n",
+			"txn_max_written_chunks", ":128\r\n", "txn_max_read_chunks", ":4096\r\n", "max_watches", ":16\r\n",
+			"max_returning_rows", ":65536\r\n", "max_expression_nodes", ":256\r\n", "max_message_bytes", ":16384\r\n"),
+		"replication", watchWireMap("role", watchWireBulk("primary"), "read_only", "#f\r\n"),
+		"future_field", "#t\r\n")
+	for _, json := range []bool{false, true} {
+		uri, done := retryFixture(t, [][]retryExchange{{
+			{"HELLO 3 WITH default_tag = $1", ""}, {"$2", ""}, {"\x00A", reply}, {},
+		}})
+		args := []string{"--uri", uri, "--default-tag-file", tag}
+		want := []string{"default_tag = x'0041'", "future_feature", "future_field = true", "server_signature = NULL"}
+		if json {
+			args = append(args, "--json")
+			want = []string{`"default_tag":"0041"`, `"future_feature"`, `"future_field":true`, `"server_signature":null`}
+		}
+		var out, failure bytes.Buffer
+		code := run(append(args, "hello"), strings.NewReader(""), &out, &failure)
+		waitSlotServer(t, done)
+		if code != 0 || failure.Len() != 0 {
+			t.Fatal(code, out.String(), failure.String())
+		}
+		for _, field := range want {
+			if !strings.Contains(out.String(), field) {
+				t.Errorf("missing %s in %q", field, out.String())
+			}
+		}
+	}
+}
+
 const statusFlags = "*0\r\n"
 
 func statusTable(name, state, role, epoch string) string {
