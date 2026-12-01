@@ -1,0 +1,175 @@
+package statement
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/chunkdb/chunk-cli/v2/internal/backup"
+	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
+	"github.com/chunkdb/chunk-cli/v2/internal/connect"
+	"github.com/chunkdb/chunk-cli/v2/internal/cql"
+	"github.com/chunkdb/chunk-cli/v2/internal/output"
+	"github.com/chunkdb/chunk-cli/v2/internal/read"
+	"github.com/chunkdb/chunk-cli/v2/internal/write"
+)
+
+// Execute sends one statement and prints its reply. A nil transaction denotes a one-shot statement.
+func Execute(client *chunkclient.Client, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) (err error) {
+	tokens := strings.Fields(statement)
+	if len(tokens) > 0 && strings.EqualFold(tokens[0], "WATCH") {
+		return errors.New("WATCH streams use chunk-cli watch <table> or chunk-cli watch --catalog, outside the shell")
+	}
+	inTxn := txn != nil && txn.open
+	if txn != nil {
+		defer func() { err = txn.ended(client, statement, err) }()
+		if control := ControlOf(statement); control != NoControl {
+			return txn.control(client, control, statement, opts, stdout)
+		}
+	}
+	if len(tokens) > 0 && strings.EqualFold(tokens[0], "BACKUP") {
+		words := cql.ReplyTokens(statement)
+		if len(words) == 2 && cql.TokenIs(words, 1, "STREAM") {
+			if opts.Out == "" {
+				return errors.New("BACKUP STREAM needs an output file; use backup --stream <file> or --out <file> BACKUP STREAM")
+			}
+			if opts.HasIn() || opts.Blocks || opts.NewPasswordFile != "" {
+				return errors.New("BACKUP STREAM takes an output file, connection options and --json")
+			}
+			return backup.Stream(client, stdout, opts.Out, opts.JSON)
+		}
+	}
+
+	var parameters [][]byte
+	if rewritten, user, add, ok := connect.PasswordStatement(statement); ok {
+		if opts.HasIn() {
+			return errors.New("--in cannot be used with PASSWORD, whose verifier is the parameter $1")
+		}
+		info := client.Info()
+		if add && (info == nil || info.LoginUser != user || len(info.LoginSalt) == 0) {
+			return fmt.Errorf("ADD PASSWORD reuses the salt of %s's current verifier, which only a login as %s receives: connect as %s, or run ALTER USER %s ADD VERIFIER with a verifier computed elsewhere", user, user, user, user)
+		}
+		password, err := connect.NewPassword(opts.NewPasswordFile, user, term)
+		if err != nil {
+			return err
+		}
+		verifier, err := connect.PasswordVerifier(password, add, info)
+		if err != nil {
+			return err
+		}
+		statement, parameters = rewritten, [][]byte{[]byte(verifier)}
+	} else if opts.HasIn() {
+		files, err := opts.inFiles()
+		if err != nil {
+			return err
+		}
+		parameters, err = write.ReadParameters(client, statement, files)
+		if err != nil {
+			return err
+		}
+	}
+
+	info := read.Classify(statement)
+	defer func() {
+		if read.IsMalformedAreaReply(err) {
+			client.RejectReply(err)
+			if txn != nil {
+				txn.open = false
+			}
+		}
+	}()
+	readLimits, err := read.ReplyLimits(client.Info(), statement, info)
+	if err != nil {
+		return err
+	}
+	if opts.Out != "" {
+		reply, err := limitedStatement(client, statement, readLimits, parameters)
+		if err != nil {
+			return err
+		}
+		if reply.Kind != chunkclient.KindBulk {
+			return fmt.Errorf("--out needs a reply of bytes (such as GET CHUNK), got a %s", reply.Kind)
+		}
+		if err := validateStatementReply(statement, tokens, info, reply, inTxn); err != nil {
+			return err
+		}
+		if err := os.WriteFile(opts.Out, reply.Bulk, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", opts.Out, err)
+		}
+		if opts.JSON {
+			return output.WriteJSON(stdout, output.OrderedMap{{Key: "file", Value: opts.Out}, {Key: "bytes", Value: len(reply.Bulk)}})
+		}
+		_, err = fmt.Fprintf(stdout, "wrote %d bytes to %s\n", len(reply.Bulk), opts.Out)
+		return err
+	}
+
+	if info.Kind == read.Other || info.Kind == read.Describe || info.Kind == read.ScanIndex {
+		reply, err := limitedStatement(client, statement, readLimits, parameters)
+		if err != nil {
+			return err
+		}
+		if err := validateStatementReply(statement, tokens, info, reply, inTxn); err != nil {
+			return err
+		}
+		if info.Kind == read.Describe {
+			schema, err := chunkclient.ParseDescribeMetadata(reply)
+			if err != nil {
+				return err
+			}
+			if err := output.ValidateSchema("DESCRIBE", reply, schema); err != nil {
+				return err
+			}
+			if opts.JSON {
+				return output.WriteJSON(stdout, output.SchemaJSON(reply, schema))
+			}
+			return output.PrintSchema(stdout, schema)
+		}
+		// A write inside a transaction answers `_`: it applies at COMMIT.
+		if inTxn && reply.Kind == chunkclient.KindNull && !opts.JSON && isWrite(statement) {
+			_, err = fmt.Fprintln(stdout, "(applies at COMMIT)")
+			return err
+		}
+		return output.PrintReply(stdout, reply, opts.JSON)
+	}
+
+	// A read whose reply is decoded by the table's columns: the schema is
+	// read in the same round trip, just before the statement (also inside a
+	// transaction, which runs DESCRIBE).
+	replies, err := client.Pipeline([]chunkclient.Request{
+		{Statement: "DESCRIBE " + info.Table},
+		{Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
+	})
+	if err != nil {
+		return err
+	}
+	if replies[1].Err != nil {
+		return replies[1].Err
+	}
+	if replies[0].Err != nil {
+		return fmt.Errorf("DESCRIBE %s: %w", info.Table, replies[0].Err)
+	}
+	schema, err := info.ParseSchema(replies[0].Value, replies[1].Deadline)
+	if err != nil {
+		return err
+	}
+	if info.Kind == read.Returning {
+		return printReturning(stdout, schema, info, replies[1].Value, opts)
+	}
+	return read.Print(stdout, schema, info, replies[1], read.Options{JSON: opts.JSON, Blocks: opts.Blocks})
+}
+
+func limitedStatement(client *chunkclient.Client, statement string, limits *chunkclient.ReplyLimits, parameters [][]byte) (chunkclient.Value, error) {
+	if limits == nil {
+		return client.Do(statement, parameters...)
+	}
+	replies, err := client.Pipeline([]chunkclient.Request{{Statement: statement, Parameters: parameters, ReplyLimits: limits}})
+	if err != nil {
+		return chunkclient.Value{}, err
+	}
+	if replies[0].Err != nil {
+		return chunkclient.Value{}, replies[0].Err
+	}
+	return replies[0].Value, nil
+}
