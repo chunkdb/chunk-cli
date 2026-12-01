@@ -281,7 +281,7 @@ func TestTaggedBeginAndWriteWire(t *testing.T) {
 			if err := expectTagFrame(r, tag); err != nil {
 				return err
 			}
-			if _, err := io.WriteString(conn, exchange.Reply); err != nil {
+			if _, err := io.WriteString(conn, exchange.reply); err != nil {
 				return err
 			}
 		}

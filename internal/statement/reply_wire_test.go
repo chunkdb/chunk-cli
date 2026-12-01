@@ -281,9 +281,9 @@ func TestPromoteTableWire(t *testing.T) {
 	if exit != 5 || out.Len() != 0 || !strings.Contains(failure.String(), `"stage":"table_promotion"`) {
 		t.Fatal(exit, out.String(), failure.String())
 	}
-	checkAdminReply(t, "SHOW STATUS", testwire.WorldStatus("ok", "follower", testwire.Epoch).reply,
+	checkAdminReply(t, "SHOW STATUS", testwire.WorldStatus("ok", "follower", testwire.Epoch).Reply,
 		"role = follower", `"role":"follower","epoch":"`+testwire.Epoch+`"`)
-	checkBadAdminReply(t, "SHOW STATUS", testwire.WorldStatus("ok", "primary", "bad").reply, "invalid table epoch")
+	checkBadAdminReply(t, "SHOW STATUS", testwire.WorldStatus("ok", "primary", "bad").Reply, "invalid table epoch")
 }
 
 func TestStatementReplyWire(t *testing.T) {
