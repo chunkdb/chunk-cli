@@ -29,7 +29,7 @@ func TestCLIScaleReturningAndReadOnlyTransactions(t *testing.T) {
 	if got := s.ok(t, "--json", "SET BLOCK 0 0 IN terrain h = 9 IF h > 100 RETURNING *"); !strings.HasPrefix(got, `{"applied":false,"version":4,"rows":[]}`) {
 		t.Fatalf("%q", got)
 	}
-	if got := s.ok(t, "--json", "DELETE BLOCK 2 0 FROM terrain RETURNING h, kind"); got != `{"applied":true,"version":5,"rows":[{"x":2,"y":0,"h":5,"kind":null}]}`+"\n" {
+	if got := s.ok(t, "--json", "DELETE BLOCK 2 0 FROM terrain RETURNING h, kind"); got != `{"applied":true,"version":5,"rows":[{"x":2,"y":0,"values":{"h":5,"kind":null}}]}`+"\n" {
 		t.Fatalf("%q", got)
 	}
 

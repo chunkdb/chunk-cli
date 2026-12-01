@@ -62,6 +62,30 @@ func TestHelloCommandWire(t *testing.T) {
 	}
 }
 
+func TestHelloShowsDeclinedBlockLookupOption(t *testing.T) {
+	reply := strings.Replace(admissionHello(), "%8\r\n", "%10\r\n", 1) +
+		watchWireBulk("options") + watchWireMap("statement_timeout_ms", ":0\r\n") +
+		watchWireBulk("not_applied") + watchWireMap("block_value_lookup", watchWireMap("reason", watchWireBulk("unknown_option")))
+	for _, command := range []string{"hello", "PING"} {
+		t.Run(command, func(t *testing.T) {
+			uri, done := retryFixture(t, [][]retryExchange{{
+				{"HELLO 3 WITH block_value_lookup = true", reply}, {},
+			}})
+			var out, failure bytes.Buffer
+			code := run([]string{"--uri", uri, "--json", "--hello-option", "block_value_lookup=true", command},
+				strings.NewReader(""), &out, &failure)
+			waitSlotServer(t, done)
+			if command == "hello" {
+				if code != 0 || !strings.Contains(out.String(), `"not_applied":{"block_value_lookup":{"reason":"unknown_option"}}`) || failure.Len() != 0 {
+					t.Fatal(code, out.String(), failure.String())
+				}
+			} else if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), "did not apply block_value_lookup=true") {
+				t.Fatal(code, out.String(), failure.String())
+			}
+		})
+	}
+}
+
 const statusFlags = "*0\r\n"
 
 func statusTable(name, state, role, epoch string) string {

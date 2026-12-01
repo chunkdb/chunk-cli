@@ -20,10 +20,6 @@ func TestBudgetErrorWire(t *testing.T) {
 		{"BUSY reason=input_budget", `"reason":"input_budget"`, "backoff", 4},
 		{"BUSY reason=large_chunk_cache_full", `"reason":"large_chunk_cache_full"`, "backoff", 4},
 		{"CONFLICT reason=history_limit", `"reason":"history_limit"`, "rerun", 3},
-		{"RESYNC_REQUIRED reason=history_lost floor=7 epoch=" + watchEpoch,
-			`"floor":7`, "fatal", 1},
-		{"RESYNC_REQUIRED reason=history_lost floor=18446744073709551615 epoch=" + watchEpoch + " current=9 future_key=2",
-			`"floor":"18446744073709551615","future_key":"2"`, "fatal", 1},
 	} {
 		for _, json := range []bool{false, true} {
 			uri, done := fakeMigrationServer(t, []string{"SET BLOCK 0 0 IN world n = 1"}, []string{"-ERR " + tc.wire + " refused\r\n"})
@@ -40,6 +36,51 @@ func TestBudgetErrorWire(t *testing.T) {
 				t.Fatal(code, stdout.String(), stderr.String())
 			}
 		}
+	}
+}
+
+func TestLostScanHistoryWire(t *testing.T) {
+	const statement = "SCAN CHUNKS FROM world SINCE 1"
+	const message = "requested scan history is no longer retained"
+	for _, tc := range []struct {
+		wire, text, json string
+	}{
+		{"floor=7 epoch=" + watchEpoch, "epoch=" + watchEpoch + " floor=7",
+			`"epoch":"` + watchEpoch + `","floor":7`},
+		{"floor=18446744073709551614 epoch=" + watchEpoch + " current=18446744073709551615",
+			"current=18446744073709551615 epoch=" + watchEpoch + " floor=18446744073709551614",
+			`"current":"18446744073709551615","epoch":"` + watchEpoch + `","floor":"18446744073709551614"`},
+	} {
+		wire := "-ERR RESYNC_REQUIRED reason=history_lost " + tc.wire + " " + message + "\r\n"
+		for _, json := range []bool{false, true} {
+			uri, done := fakeMigrationServer(t, []string{statement}, []string{wire})
+			args := []string{"--uri", uri}
+			want := "error: RESYNC_REQUIRED " + tc.text + " reason=history_lost " + message + "\n"
+			if json {
+				args = append(args, "--json")
+				want = `{"error":{"code":"RESYNC_REQUIRED","class":"fatal","reason":"history_lost","keys":{` +
+					tc.json + `,"reason":"history_lost"},"message":"` + message + `"}}` + "\n"
+			}
+			var out, failure bytes.Buffer
+			code := run(append(args, statement), strings.NewReader(""), &out, &failure)
+			waitSlotServer(t, done)
+			if code != 1 || out.Len() != 0 || failure.String() != want {
+				t.Fatal(code, out.String(), failure.String())
+			}
+		}
+	}
+}
+
+func TestErrorFutureKeyRemainsStringWire(t *testing.T) {
+	const statement = "SCAN CHUNKS FROM world SINCE 1"
+	const wire = "-ERR RESYNC_REQUIRED reason=history_lost floor=7 epoch=" + watchEpoch +
+		" future_key=2 requested scan history is no longer retained\r\n"
+	uri, done := fakeMigrationServer(t, []string{statement}, []string{wire})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--json", statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), `"floor":7,"future_key":"2"`) {
+		t.Fatal(code, out.String(), failure.String())
 	}
 }
 

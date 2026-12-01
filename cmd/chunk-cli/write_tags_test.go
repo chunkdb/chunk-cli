@@ -133,7 +133,7 @@ func TestTaggedReturningAndRawChunkWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSlotServer(t, done)
-	const want = "10\n" + `{"applied":true,"version":11,"rows":[{"x":0,"y":0,"z":0,"text":"wet"}]}` + "\n"
+	const want = "10\n" + `{"applied":true,"version":11,"rows":[{"x":0,"y":0,"z":0,"values":{"text":"wet"}}]}` + "\n"
 	if strings.TrimSpace(out.String()) != strings.TrimSpace(want) {
 		t.Fatal(out.String())
 	}

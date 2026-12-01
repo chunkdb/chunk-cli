@@ -40,6 +40,33 @@ func catalogInventory(out *bytes.Buffer, fields []chunkclient.Value) (orderedMap
 	return result, nil
 }
 
+// advanceCatalogPosition uses only printed, validated catalog pushes. An
+// empty position requires a complete inventory before a resume is safe.
+func advanceCatalogPosition(delivered *watchPosition, push chunkclient.Value) {
+	items := push.Items
+	switch string(items[0].Bulk) {
+	case "resync":
+		*delivered = watchPosition{}
+		return
+	case "catalog":
+		if len(items) >= 9 && string(items[8].Bulk) == "incomplete" {
+			*delivered = watchPosition{}
+			return
+		}
+		if delivered.Epoch == "" && (len(items) < 8 || !items[7].Bool) {
+			return
+		}
+	case "progress":
+		if delivered.Epoch == "" {
+			return
+		}
+	default:
+		return
+	}
+	revision, _ := items[2].Uint64()
+	*delivered = watchPosition{Epoch: string(items[1].Bulk), Revision: revision}
+}
+
 // printCatalogEvent prints one push of WATCH CATALOG: a catalog event, a
 // progress event, or a resync followed by a fresh snapshot.
 func printCatalogEvent(w io.Writer, push chunkclient.Value, json bool) error {

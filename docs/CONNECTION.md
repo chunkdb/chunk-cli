@@ -70,6 +70,7 @@ For example, `--hello-option client_name=importer` names the connection.
 Use `--default-tag-file tag.bin` for a binary tag, including bytes that cannot be passed in an argument.
 
 Run `chunk-cli --uri "$CHUNKDB_URI" --json hello` to print the handshake reply for that connection, including applied `options`, `not_applied` reasons, `features`, and `limits`. In JSON the applied binary `default_tag` uses hex.
+To diagnose a declined lookup option, run `chunk-cli --uri "$CHUNKDB_URI" --hello-option block_value_lookup=true --json hello` and check `not_applied`. Statement commands with that option require the server to apply it.
 The server applies `client_name` and `statement_timeout_ms`. It applies `default_tag` when the data directory has `write_tags` enabled. Otherwise it reports `feature_disabled` for `default_tag` in `not_applied`. Reconnect after enabling the feature to apply the tag.
 `features` lists supported protocol capabilities. For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
 Set `--hello-option block_value_lookup=true` to require explicit scan permission for large rectangular GET BLOCKS WHERE without a usable index. See [Find blocks by value](COMMANDS.md#find-blocks-by-value) and the server's [HELLO capabilities](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/hello-features.md).

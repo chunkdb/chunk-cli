@@ -68,7 +68,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | Partial forms in WHERE or BLOCKS reads, and SCALE forms with reduction, sample dimensions and sample-coordinate origin | [Area output][area] and [CKCF decoder][form]. Clipping/filtering changes presence. The projection and private flags are independent. Section 7 encodes downsampling. |
 | AGGREGATE map keyed by function or BY CHUNK `[cx,cy(,cz),results...]` rows<br>count, exact sums, doubles and nullable reductions | [Aggregate validator][aggregate] and [formatter][output]. |
 | SCAN CHUNKS `{chunks,more,epoch,position,retained_deletion_floor}`, plus `after` with WHERE/BLOCKS<br>rows `[cx,cy(,cz),version]` or with data appended (CKCF or null tombstone) | [Scan validator][scan] and [data renderer][scan-data]. `position` and filtered cursors are nullable. |
-| SET/DELETE BLOCK RETURNING `{applied,version,rows}` with `[x,y(,z),values...]`<br>empty rows on refusal, nullable version on never-written/transaction-private state | [RETURNING renderer][returning]. |
+| SET/DELETE BLOCK RETURNING `{applied,version,rows}` with `[x,y(,z),values...]`<br>empty rows on refusal, nullable version on never-written/transaction-private state | [RETURNING renderer][returning]. CLI JSON puts selected columns in each row's `values` object beside the coordinates. |
 | DESCRIBE `{table,version,columns,chunk,large,options,epoch,revision,dims,chunk_columns}`<br>optional `checks`, `indexes`, `fenced`<br>stable column IDs and typed defaults including COMMIT_TIME | [Schema output][schema] and [schema metadata reader][schema-reader]. |
 | Index definitions `{name,column,prefix,state}`<br>building records add `chunks_done` and `chunks_total`. The prefix may be null. | [Index decoder][index-reader] and [index output][index-output]. |
 | SHOW TABLES bulk-name array<br>SHOW USERS maps with `name`, `manages_users`, `requires_channel_binding`, `verifiers`, `grants`, `server_rights`<br>SHOW METRICS bulk Prometheus text | [Administrative validators][admin] and [formatter][output]. |
@@ -85,7 +85,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | `[change,epoch,revision,commit_time_ms,user,schema_version,blocks,tag,txn,chunk_changes,(messages)]`<br>rows `[x,y(,z),before,after]` and chunk-column changes `[cx,cy(,cz),before,after]`<br>overflow world axes are `[chunk,offset]` pairs | [Event renderer][watch-event] and [row, metadata and message decoders][watch-events]. |
 | `[chunks,epoch,revision,commit_time_ms,user,schema_version,chunks,tag,txn,(messages)]`<br>items `[cx,cy(,cz),version,form_or_null]`<br>tag is bulk/null, messages are bulk channel/payload pairs | [Chunk push output][chunk-push] prints producing version and the bytes in hex, preserving null deletions. |
 | `[progress,epoch,revision]`<br>`[resync,epoch,revision,parent_epoch,fork_revision]` (catalog lineage is null)<br>`[rebalance,epoch,revision]` for a slot member | [Event renderer][watch-event], [catalog stream][catalog] and [slot rebalance][rebalance]. |
-| `[catalog,epoch,revision,commit_time_ms,user,events,txn,whole,marker]` with `snapshot/delta/incomplete` marker<br>entries `{kind,action,name,table,data}` carry table/user/slot records or null on drop | [Catalog decoder][catalog], [inventory marker][inventory], and [record validator][catalog-record]. JSON includes [typed schema data and hex histories][schema-json]. |
+| `[catalog,epoch,revision,commit_time_ms,user,events,txn,whole,marker]` with `snapshot/delta/incomplete` marker<br>entries `{kind,action,name,table,data}` carry table/user/slot records or null on drop | [Catalog decoder][catalog], [inventory marker][inventory], [resume position][catalog-resume] and [record validator][catalog-record]. JSON includes [typed schema data and hex histories][schema-json]. |
 | Replication `[replication,epoch,revision,commit_time_ms,user,schema_version,chunks,tag,txn,txn_tables]` with null tag and transaction fields<br>chunk entries carry coordinates, version, kind and form/null or `[blocks,chunk_row]`<br>row values are raw parameters | [Replication output][replication] renders parameter and form bytes in hex. |
 | Replication `schema` extends its map with `checks` and `step`<br>`[collect,epoch,revision,chunks]` includes producing version/time<br>`[compact,epoch,revision,before]` | [Replication schema decoder][replication-schema] and [replication output][replication]. |
 | APPLY CATALOG `{epoch,revision}`<br>SHOW APPLIED CATALOG and SHOW STATUS `applied_catalog` use the same map or null | [Reply dispatch][dispatch], [position validator][position] and [status validator][status]. |
@@ -148,7 +148,7 @@ Errors use `-ERR CODE key=value ... message` with percent-escaped values. The [w
 [password]: ../cmd/chunk-cli/password.go#L120
 [backup]: ../cmd/chunk-cli/backup_stream.go#L13
 [login]: ../internal/chunkclient/client.go#L212
-[hello-output]: ../cmd/chunk-cli/connection.go#L294
+[hello-output]: ../cmd/chunk-cli/connection.go#L295
 [resp]: ../internal/chunkclient/resp.go#L169
 [output]: ../cmd/chunk-cli/output.go#L125
 [hello-reader]: ../internal/chunkclient/client.go#L300
@@ -162,11 +162,12 @@ Errors use `-ERR CODE key=value ... message` with percent-escaped values. The [w
 [start-watch]: ../cmd/chunk-cli/watch_member.go#L24
 [position]: ../internal/chunkclient/watch.go#L86
 [member]: ../internal/chunkclient/watch_member.go#L21
-[watch-schema]: ../cmd/chunk-cli/watch_events.go#L54
-[watch-event]: ../cmd/chunk-cli/watch.go#L909
-[watch-events]: ../cmd/chunk-cli/watch_events.go#L11
-[chunk-push]: ../cmd/chunk-cli/watch_events.go#L107
-[catalog]: ../cmd/chunk-cli/catalog_watch.go#L45
+[watch-schema]: ../cmd/chunk-cli/watch_events.go#L56
+[watch-event]: ../cmd/chunk-cli/watch.go#L910
+[watch-events]: ../cmd/chunk-cli/watch_events.go#L13
+[chunk-push]: ../cmd/chunk-cli/watch_events.go#L109
+[catalog]: ../cmd/chunk-cli/catalog_watch.go#L72
+[catalog-resume]: ../cmd/chunk-cli/catalog_watch.go#L45
 [rebalance]: ../cmd/chunk-cli/watch_member.go#L77
 [inventory]: ../cmd/chunk-cli/catalog_watch.go#L14
 [catalog-record]: ../internal/chunkclient/statement_reply.go#L338

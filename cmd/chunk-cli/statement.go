@@ -433,7 +433,26 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 		if err != nil {
 			return err
 		}
-		tagIndex, _ := writeTagParameter(statement)
+		tagIndex, tagOffset := writeTagParameter(statement)
+		beforeTag := statement
+		if tagOffset != 0 {
+			beforeTag = statement[:tagOffset]
+		}
+		messageIndex := publishFileParameter(beforeTag)
+		var message []byte
+		if messageIndex > 0 && messageIndex <= len(files) && files[messageIndex-1] != "" {
+			file := files[messageIndex-1]
+			limit := uint64(maxFeedMessageBytes)
+			if info := client.Info(); info != nil {
+				if advertised, ok := info.Limits["max_message_bytes"]; ok {
+					limit = min(limit, advertised)
+				}
+			}
+			message, err = readBoundedWriteFile(file, "PUBLISH", int(limit))
+			if err != nil {
+				return fmt.Errorf("read %s: %w", file, err)
+			}
+		}
 		var tag []byte
 		if tagIndex > 0 && tagIndex <= len(files) && files[tagIndex-1] != "" {
 			tag, err = readWriteTagFile(files[tagIndex-1])
@@ -449,6 +468,8 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 				// A nil frame is the protocol's NULL parameter.
 			case i+1 == tagIndex:
 				data = tag
+			case i+1 == messageIndex:
+				data = message
 			case rawChunk && i+1 == shape.parameter:
 				data, err = readChunkImport(client, shape.table, file, shape.columns...)
 			default:
@@ -616,6 +637,30 @@ func execute(client *chunkclient.Client, txn *shellTxn, statement string, opts s
 		}
 		return printArea(stdout, schema, info.columns, reply, opts)
 	}
+}
+
+// publishFileParameter finds the final PUBLISH 'channel' $n before any TAG.
+func publishFileParameter(statement string) int {
+	dollar := strings.LastIndexByte(statement, '$')
+	if dollar < 1 || !strings.HasSuffix(strings.TrimRight(statement[:dollar], " \t"), "'") {
+		return 0
+	}
+	verb, tail := routingWord(statement)
+	object, _ := routingWord(tail)
+	if !(strings.EqualFold(verb, "SET") && (strings.EqualFold(object, "BLOCK") || strings.EqualFold(object, "CHUNK")) ||
+		strings.EqualFold(verb, "DELETE") && strings.EqualFold(object, "BLOCK")) {
+		return 0
+	}
+	tokens := replyTokens(statement)
+	i := len(tokens) - 4
+	if i < 0 || !tokenIs(tokens, i, "PUBLISH") || !strings.HasPrefix(tokens[i+1], "'") || tokens[i+2] != "$" {
+		return 0
+	}
+	number, err := strconv.ParseUint(tokens[i+3], 10, 16)
+	if err != nil {
+		return 0
+	}
+	return int(number)
 }
 
 // maxInParameter is the largest parameter number the server accepts.

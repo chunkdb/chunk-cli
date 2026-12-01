@@ -73,7 +73,8 @@ func TestChunkModelRawImportNumberedFormWire(t *testing.T) {
 	form := outputModelForm(t)
 	file := migrationFile(t, string(form))
 	tag := migrationFile(t, "tag")
-	message := migrationFile(t, "message")
+	payload := strings.Repeat("m", maxFeedMessageBytes)
+	message := migrationFile(t, payload)
 	uri, done := rawAdmissionServer(t, func(conn net.Conn, r *bufio.Reader) error {
 		if err := expectSlotLine(r, "DESCRIBE world"); err != nil {
 			return err
@@ -84,7 +85,7 @@ func TestChunkModelRawImportNumberedFormWire(t *testing.T) {
 		if err := expectSlotLine(r, statement); err != nil {
 			return err
 		}
-		for _, frame := range [][]byte{[]byte("tag"), form, []byte("message")} {
+		for _, frame := range [][]byte{[]byte("tag"), form, []byte(payload)} {
 			if err := expectSlotLine(r, fmt.Sprintf("$%d", len(frame))); err != nil {
 				return err
 			}
@@ -103,6 +104,19 @@ func TestChunkModelRawImportNumberedFormWire(t *testing.T) {
 	code := run([]string{"--uri", uri, "--in", "2=" + file, "--in", "3=" + message, "--in", tag, statement}, strings.NewReader(""), &out, &failure)
 	waitSlotServer(t, done)
 	if code != 0 || out.String() != "10\n" || failure.Len() != 0 {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
+func TestChunkModelRawImportRejectsOversizedMessageBeforeRequest(t *testing.T) {
+	const statement = "SET CHUNK 0 0 0 IN world $2 PUBLISH 'events' $1"
+	form := migrationFile(t, string(outputModelForm(t)))
+	message := migrationFile(t, strings.Repeat("m", maxFeedMessageBytes+1))
+	uri, done := retryFixture(t, [][]retryExchange{{{}}})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--in", message, "--in", "2=" + form, statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), "PUBLISH takes at most 16384 bytes") {
 		t.Fatal(code, out.String(), failure.String())
 	}
 }

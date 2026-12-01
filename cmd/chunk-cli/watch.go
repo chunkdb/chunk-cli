@@ -800,12 +800,13 @@ func consumeWatch(ctx context.Context, watch watchOptions, stream watchStream, s
 			continue
 		}
 		kind := string(push.Items[0].Bulk)
-		if watch.delivered != nil && watch.catalog && kind == "resync" {
-			// The next catalog push is the snapshot. Resume only once it was printed.
-			*watch.delivered = watchPosition{}
-		} else if watch.delivered != nil && (kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" || watch.catalog && kind == "catalog") {
-			revision, _ := push.Items[2].Uint64()
-			*watch.delivered = watchPosition{Epoch: string(push.Items[1].Bulk), Revision: revision}
+		if watch.delivered != nil {
+			if watch.catalog {
+				advanceCatalogPosition(watch.delivered, push)
+			} else if kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" {
+				revision, _ := push.Items[2].Uint64()
+				*watch.delivered = watchPosition{Epoch: string(push.Items[1].Bulk), Revision: revision}
+			}
 		}
 		if watch.slot != "" && (kind == "change" || kind == "chunks" || kind == "progress") {
 			lastRevision, _ = push.Items[2].Uint64() // validated by printWatchEvent

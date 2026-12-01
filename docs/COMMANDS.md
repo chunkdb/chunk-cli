@@ -71,7 +71,7 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - Chunk replies show version, schema version, commit time, chunk columns and presence count; `--blocks` adds rows.
 - Area replies group blocks by chunk.
 - `GET AREA` and rectangular `GET BLOCKS` with `SCALE k USING reduction` print `scale = k USING reduction`. Reductions are MAX, MIN, MODE, FIRST and ANY. Presence counts and `--blocks` rows count samples. Each sample's coordinates give the lowest block coordinate of its group on every axis. JSON includes `scale` and `reduction`.
-- `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}` with `x`, `y`, optional `z` and the selected columns in each row.
+- `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}`. Each row contains `x`, `y`, optional `z` and a `values` object keyed by the selected column names, as in `{"x":2,"y":3,"values":{"x":9}}`.
 - GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - Writes print the affected chunk's new version.
 

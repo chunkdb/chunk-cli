@@ -181,6 +181,20 @@ func TestColumnDefaultAcceptsRoundTripFloat32(t *testing.T) {
 	}
 }
 
+func TestReturningCoordinateNamedColumnWire(t *testing.T) {
+	const statement = "SET BLOCK 2 3 IN world x = 9 RETURNING x"
+	schema := admissionDescribe(watchEpoch, 1, admissionColumn("x", "u8", 1), 1, 2)
+	reply := watchWireMap("applied", "#t\r\n", "version", ":1\r\n", "rows", "*1\r\n*3\r\n:2\r\n:3\r\n:9\r\n")
+	uri, done := fakeMigrationServer(t, []string{"DESCRIBE world", statement}, []string{schema, reply})
+	var out, failure bytes.Buffer
+	code := run([]string{"--uri", uri, "--json", statement}, strings.NewReader(""), &out, &failure)
+	waitSlotServer(t, done)
+	const want = `{"applied":true,"version":1,"rows":[{"x":2,"y":3,"values":{"x":9}}]}` + "\n"
+	if code != 0 || out.String() != want || failure.Len() != 0 {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
 func TestApplyReplyWire(t *testing.T) {
 	const payload = ">3\r\n$8\r\nprogress\r\n$32\r\n" + watchEpoch + "\r\n:8\r\n"
 	file := migrationFile(t, payload)

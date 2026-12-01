@@ -26,7 +26,7 @@ func TestServerLookupAndTaggedReturningProjections(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.ok(t, "--json", "--in", tagFile, taggedDeleteReturning)
-	if !strings.HasPrefix(got, `{"applied":true,"version":`) || !strings.HasSuffix(got, `,"rows":[{"x":0,"y":0,"z":0,"text":"wet"}]}`+"\n") {
+	if !strings.HasPrefix(got, `{"applied":true,"version":`) || !strings.HasSuffix(got, `,"rows":[{"x":0,"y":0,"z":0,"values":{"text":"wet"}}]}`+"\n") {
 		t.Fatal(got)
 	}
 }

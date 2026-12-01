@@ -208,6 +208,7 @@ chunk-cli --uri "$CHUNKDB_URI" --in message.bin "SET BLOCK 0 0 IN world kind = 1
 ```
 
 Use `--in 2=message.bin` and `PUBLISH 'world.updated' $2` when a binary SET CHUNK uses `$1` for the chunk form.
+The CLI reads at most one byte beyond the message limit and rejects oversized files before sending the statement. The limit is 16384 bytes or the advertised `limits.max_message_bytes` if lower.
 The write returns its usual reply. A change or chunks event with a message prints a `message <channel>: x'hex'` line. JSON adds `messages` with `{channel,message}` objects and hex-encoded payloads.
 For area watches, the server drops the message if the commit has no data in the watched areas.
 
@@ -277,24 +278,30 @@ Each later event prints one `action kind name` line per change, with `on <table>
 Catalog slot records include the same `filters.channels` as SHOW SLOTS. On the first resume from a position saved before that field was added, the server sends a resync and a fresh snapshot.
 `whole` is true when a snapshot contains every table identity. When the server sends a `marker`, it distinguishes `snapshot`, `delta` and `incomplete` in both text and JSON. JSON renders the table record's binary `block_schema` and `chunk_schema` histories as hex strings when present.
 An authorized catalog watch can also see user records change when a DROP TABLE removes grants or a RENAME TO moves them.
-A `resync` line means the server could not continue from the last position. Rebuild your copy from the next snapshot.
-Pass `--after <epoch:revision>` to resume from a retained catalog event or progress position. Reconnects resume from the last printed event or progress, and request the full catalog if interrupted between resync and its snapshot.
+A `resync` line means the server could not continue from the last position. Rebuild your copy from a complete snapshot.
+Pass `--after <epoch:revision>` to resume a catalog you already initialized from a complete snapshot. Before a complete snapshot is printed, or after a resync or incomplete snapshot, the CLI reconnects without AFTER. Deltas and progress during a rebuild do not establish a resume position.
 With `catalog_revision` enabled, an exact current position can resume after a restart. Otherwise the server requests a rebuild and sends a fresh snapshot.
 See the server's [WATCH CATALOG reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/watch-catalog.md) for the event rules.
 
 ## Apply replication and catalog pushes
 
-Use a login with REPLICATION and a single receiver address. Each input file contains one complete RESP3 push, such as one captured by a replication consumer.
+Use a login with REPLICATION and a single receiver address. Each input file contains one complete RESP3 push captured by a replication consumer. The `watch` text and JSON output are display formats.
 
 ```sh
 chunk-cli --uri "$RECEIVER_URI" --in table-push.resp 'APPLY $1'
-chunk-cli --uri "$RECEIVER_URI" --in catalog-push.resp 'APPLY CATALOG $1'
-chunk-cli --uri "$RECEIVER_URI" --json 'SHOW APPLIED CATALOG'
 ```
 
 `APPLY` accepts table replication or progress pushes and prints `applied` or `skipped`. The server uses the push epoch to find the follower.
-`APPLY CATALOG` accepts catalog or catalog-progress pushes and prints the saved `epoch` and `revision`. `SHOW APPLIED CATALOG` prints that position or null if unavailable. An authorized `SHOW STATUS` includes it under `applied_catalog`.
-`watch` text and JSON are display formats. Supply the original binary push to APPLY or APPLY CATALOG.
+
+Run `APPLY CATALOG` outside a transaction on an exclusive writer with the `catalog_revision` and `catalog_apply` directory features enabled. Creating followers during replay also requires `feed_slots`. A new receiver or a new source epoch starts with a complete catalog push marked `snapshot` from the source. Start WATCH CATALOG without AFTER to obtain it. If the source sends `incomplete`, request a fresh snapshot. After applying the complete snapshot, send later catalog deltas and progress in stream order.
+
+```sh
+chunk-cli --uri "$RECEIVER_URI" --in catalog-snapshot.resp 'APPLY CATALOG $1'
+chunk-cli --uri "$RECEIVER_URI" --json 'SHOW APPLIED CATALOG'
+```
+
+`APPLY CATALOG` prints the saved `epoch` and `revision`. After a disconnect or apply error, stop forwarding later pushes and query `SHOW APPLIED CATALOG` on the receiver. If it returns a saved position, resume WATCH CATALOG on the source with AFTER using that epoch and revision. In the CLI the equivalent is `watch --catalog --after <epoch:revision>`. If the position is null or the source sends resync, obtain a complete snapshot before sending more deltas or progress. An authorized `SHOW STATUS` also includes the saved position under `applied_catalog`.
+
 The server parses `APPLY GROUP $1 $2 …` but currently refuses it. Its numbered input syntax is `chunk-cli --uri "$RECEIVER_URI" --in first.resp --in 2=second.resp 'APPLY GROUP $1 $2'`.
 See the server's [APPLY reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/apply.md) for accepted messages, feature requirements and resume rules.
 

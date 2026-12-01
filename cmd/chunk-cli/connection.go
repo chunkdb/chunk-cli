@@ -281,7 +281,8 @@ func connectEndpoint(ctx context.Context, opts globalOptions, endpoint chunkuri.
 		_ = client.Close()
 		return nil, loginError(login, err)
 	}
-	if opts.SessionOptions["block_value_lookup"].Bool {
+	// The hello command displays the negotiated result without issuing statements.
+	if opts.helloReply == nil && opts.SessionOptions["block_value_lookup"].Bool {
 		info := client.Info()
 		if !info.Supports("block_value_lookup") || !info.Options["block_value_lookup"].Bool {
 			_ = client.Close()

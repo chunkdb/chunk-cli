@@ -12,6 +12,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Join a durable slot as a member with `watch --member`, print the assignment, qualify ACKs by generation and reuse the returned connection to refresh projections and rejoin after rebalance. Part of chunkdb/chunkdb#151.
 
 ### Changed
+- Resume catalog watches only after printing a complete inventory following a resync or an incomplete snapshot. Show declined lookup options in `hello` and bound `PUBLISH` files before sending writes. Part of chunkdb/chunkdb#151.
 - Validate catalog apply positions and display catalog snapshot markers, binary schema histories, building index progress, and exact lost-history floors. Validate binary SET CHUNK input at its numbered parameter even when PUBLISH or TAG uses a lower number. Part of chunkdb/chunkdb#151.
 - Accept binary tags on shell BEGIN, reject tag files above 256 bytes locally, preserve typed RETURNING output and chunk import checks with TAG, and print tags in text change events. Part of chunkdb/chunkdb#151.
 - Validate PROMOTE TABLE lineage, WAL archive bytes and availability in SHOW TABLE STATS, and commit-time bounds in SHOW STATUS. Part of chunkdb/chunkdb#151.
@@ -55,6 +56,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Rewrite the CLI README and user guides for chunkdb 2.0, with a short start and runnable feature examples (#6).
 
 ### Breaking
+- JSON `RETURNING` rows put the selected columns in a nested `values` object alongside the coordinates. Part of chunkdb/chunkdb#151.
 - The Go module path is `github.com/chunkdb/chunk-cli/v2` for 2.x; 1.x installs keep `github.com/chunkdb/chunk-cli/cmd/chunk-cli@<1.x-version>`
 - Use chunkdb 2.0 protocol 3: one CQL statement per invocation or line in the shell, with HELLO 3 on each connection.
 - Typed chunk forms carry schema versions; users authenticate with passwords through SCRAM-SHA-256.
