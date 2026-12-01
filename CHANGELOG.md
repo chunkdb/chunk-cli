@@ -12,6 +12,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 - Join a durable slot as a member with `watch --member`, print the assignment, qualify ACKs by generation and reuse the returned connection to refresh projections and rejoin after rebalance. Part of chunkdb/chunkdb#151.
 
 ### Changed
+- Organize CLI code and tests by command subject and share a fixture for tests that start a server. Part of chunkdb/chunkdb#151.
 - Resume catalog watches only after printing a complete inventory following a resync or an incomplete snapshot. Show declined lookup options in `hello` and bound `PUBLISH` files before sending writes. Part of chunkdb/chunkdb#151.
 - Validate catalog apply positions and display catalog snapshot markers, binary schema histories, building index progress, and exact lost-history floors. Validate binary SET CHUNK input at its numbered parameter even when PUBLISH or TAG uses a lower number. Part of chunkdb/chunkdb#151.
 - Accept binary tags on shell BEGIN, reject tag files above 256 bytes locally, preserve typed RETURNING output and chunk import checks with TAG, and print tags in text change events. Part of chunkdb/chunkdb#151.

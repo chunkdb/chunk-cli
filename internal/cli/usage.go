@@ -1,0 +1,82 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+)
+
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `chunk-cli `+version+`
+
+Usage:
+  chunk-cli [options] <CQL statement>
+  chunk-cli [options] shell
+  chunk-cli [options] transaction <file>
+  chunk-cli [options] watch [<table>] [watch options]
+  chunk-cli [options] watch --catalog [--after <epoch:revision>] [--json] [--no-reconnect]
+  chunk-cli [options] backup --stream <file>
+  chunk-cli [options] migrate <file>
+  chunk-cli [options] migrations
+  chunk-cli [options] hello
+  chunk-cli version | help
+
+Options:
+  --uri <chunk[s]://user:password@host[:port][,host[:port]...]/[table]>
+  --endpoint <host[:port]>  append another endpoint to the URI (repeatable)
+  --table <name>            routing table for a multi-address connection
+  --user <name>             the user to log in as (preferred over the URI's)
+  --password-file <file>    the login password, from the file's first line
+                            (also CHUNKDB_PASSWORD; asked for on a terminal)
+  --timeout <duration>      (default 5s)
+  --no-retry                run a transaction file once
+  --tls-insecure
+  --tls-server-name <name>
+  --tls-ca <file>           verify the server with these PEM CA certificates
+  --channel-binding <auto|off|require>
+                            bind the login to the TLS connection (default auto);
+                            off for TLS that ends at a load balancer
+  --hello-option <key=value> repeatable HELLO session option
+  --default-tag-file <file>  send the file bytes as the HELLO default_tag
+  --json                    print replies as JSON
+  --blocks                  print the values of every present block of a chunk
+  --in <file>               send parameter $1; SET CHUNK needs known column types
+  --in <n>=<file>           send parameter $n; repeat for several, from $1 on
+  --in-null <n>             send NULL as parameter $n
+  --out <file>              save reply bytes (such as GET CHUNK or BACKUP STREAM)
+  --new-password-file <file>
+                            the password of CREATE USER <name> PASSWORD and
+                            ALTER USER <name> [ADD] PASSWORD (asked for on a terminal)
+
+Watch options:
+  --catalog                 stream table, user and slot changes (WATCH CATALOG)
+  --replication             stream replication events (takes --after, --json, --no-reconnect)
+  --slot <name>             durable consumer slot
+  --partition <p[,p...]>     hold selected partitions (requires --slot)
+  --member <name>            join a slot group (requires --slot and --ack-timeout-ms)
+  --ack-every <n>           acknowledge every n printed eligible events (default 1)
+  --area <cx0,cy0,cx1,cy1>   inclusive chunk rectangle; three-axis tables take
+                            cx0,cy0,cz0,cx1,cy1,cz1
+                            (repeat for several areas)
+  --area-input              read WATCH AREA statements from stdin
+  --columns <a,b>           projected columns
+  --channel <name>          only commits published on this channel (repeat for several)
+  --no-before               omit before rows
+  --chunks                  stream committed chunk forms
+  --after <epoch:revision>  resume from a retained position
+  --takeover                replace the slot's consumer (requires --slot)
+  --ack-timeout-ms <ms>      mutation ACK deadline (requires --slot)
+  --json                    one JSON object per event
+  --no-reconnect            stop a watch after losing its connection
+
+Examples:
+  chunk-cli "CREATE TABLE world (id u16, name text(32) NULL) CHUNK 16 x 16"
+  chunk-cli "SET BLOCK 10 4 IN world id = 7, name = 'door'"
+  chunk-cli "GET BLOCK 10 4 FROM world"
+  chunk-cli --blocks "GET CHUNK 0 0 FROM world"
+  chunk-cli --out chunk.bin "GET CHUNK 0 0 FROM world"
+  chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1'
+  chunk-cli --uri chunks://admin@db.example:4242/ shell
+  chunk-cli --new-password-file bot.password "CREATE USER bot PASSWORD"
+  chunk-cli "GRANT READ ON world TO bot"
+`)
+}

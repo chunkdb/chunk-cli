@@ -2,6 +2,12 @@
 
 Use the [organization contribution guide](https://github.com/chunkdb/.github/blob/main/CONTRIBUTING.md) for reporting issues and proposing changes.
 
+## Code layout
+
+- Extend the subject package the feature belongs to.
+- Create a package only for a new subject.
+- Add no files to the repository root or `cmd/chunk-cli`.
+
 ## Local checks
 
 Use the Go toolchain declared in `go.mod`.
