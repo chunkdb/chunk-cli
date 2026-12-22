@@ -86,6 +86,12 @@ func (e *ServerError) ExitCode() int {
 	}
 }
 
+// AdmissionRefused reports a user limit that prevented statement execution.
+func (e *ServerError) AdmissionRefused() bool {
+	return e.Code == "RATE_LIMITED" && e.Keys["reason"] == "statements_per_sec" ||
+		e.Code == "BUSY" && e.Keys["reason"] == "user_admission_memory"
+}
+
 // ClosesConnection reports terminal server errors from the wire contract.
 // The same error code can also occur on a usable connection.
 func (e *ServerError) ClosesConnection() bool {

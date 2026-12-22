@@ -7,13 +7,17 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Added
+- Prompt for passwords without echo on native Windows consoles. Display managed replication state at login and validate `SHOW REPLICATION GROUP` replies.
 - Print the accepted greeting with `hello`, take binary HELLO tags with `--default-tag-file`, and send NULL parameter frames with `--in-null <n>`. Part of chunkdb/chunkdb#151.
 - Print typed rows and cursors for GET BLOCKS WHERE by value, including full-width pages. Reject duplicate page keys and accept trailing row extensions. Support ALLOW SCAN and the boolean HELLO option for large rectangular lookups. Route index statements by their named table and display index definitions and build progress. Part of chunkdb/chunkdb#151.
 - Join a durable slot as a member with `watch --member`, print the assignment, qualify ACKs by generation and reuse the returned connection to refresh projections and rejoin after rebalance. Part of chunkdb/chunkdb#151.
 
 ### Changed
+- Keep the transaction prompt after a refused COMMIT or ROLLBACK. Require one endpoint for `IF VERSION` and reject unexpected extra columns on unprojected GET BLOCK reads.
+- Check projected watch layouts and manual slot positions before streaming, preserve pending slot resyncs and stop on uncovered area replacements. Continue watching after an area or ACK admission refusal and bound the schema history kept in memory.
+- Report the v2 module version in help and version output, with `2.0.0-dev` for development builds.
 - Organize CLI code and tests by command subject and share a fixture for tests that start a server. Part of chunkdb/chunkdb#151.
-- Resume catalog watches only after printing a complete inventory following a resync or an incomplete snapshot. Show declined lookup options in `hello` and bound `PUBLISH` files before sending writes. Part of chunkdb/chunkdb#151.
+- Rebuild the catalog from a fresh snapshot on automatic reconnect. Show declined lookup options in `hello` and bound `PUBLISH` files before sending writes. Part of chunkdb/chunkdb#151.
 - Validate catalog apply positions and display catalog snapshot markers, binary schema histories, building index progress, and exact lost-history floors. Validate binary SET CHUNK input at its numbered parameter even when PUBLISH or TAG uses a lower number. Part of chunkdb/chunkdb#151.
 - Accept binary tags on shell BEGIN, reject tag files above 256 bytes locally, preserve typed RETURNING output and chunk import checks with TAG, and print tags in text change events. Part of chunkdb/chunkdb#151.
 - Validate PROMOTE TABLE lineage, WAL archive bytes and availability in SHOW TABLE STATS, and commit-time bounds in SHOW STATUS. Part of chunkdb/chunkdb#151.

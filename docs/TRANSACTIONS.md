@@ -44,6 +44,8 @@ kind = 5
 ```
 
 The `chunk*>` prompt means a transaction is open.
+If a syntax error, statement quota or memory admission limit prevents COMMIT or ROLLBACK from running, the prompt stays `chunk*>`. Correct the statement or wait for the limit to clear, then retry the control statement or roll back.
+If the transaction state is ambiguous, the CLI closes the connection. A lost COMMIT reply or `OUTCOME_UNKNOWN` requires checking what was committed before replaying writes.
 Writes print `(applies at COMMIT)` until `COMMIT` publishes them.
 A revision orders committed changes within the table; committed chunks share that revision.
 A commit without writes prints `(nothing written)`.

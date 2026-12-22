@@ -84,29 +84,17 @@ func TestProjectedMemberRefreshesOnReturnedSocket(t *testing.T) {
 	oldStart := testwire.MemberStart(":0\r\n", oldToken, "*2\r\n:0\r\n:2\r\n")
 	newStart := testwire.MemberStart(":0\r\n", newToken, "*1\r\n:2\r\n")
 	boundary := ">3\r\n" + testwire.Bulk("rebalance") + testwire.Bulk(testwire.Epoch) + ":0\r\n"
-	uri, done := testwire.ServeWatch(t, projected, func(conn net.Conn, r *bufio.Reader) error {
-		if _, err := io.WriteString(conn, oldStart+testwire.SlotSchema(0)+testwire.SlotChange(1)); err != nil {
-			return err
-		}
-		if err := testwire.ExpectLine(r, "ACK 1 GENERATION '"+oldToken+"'"); err != nil {
-			return err
-		}
-		if _, err := io.WriteString(conn, boundary); err != nil {
-			return err
-		}
-		if err := testwire.ExpectLine(r, "DESCRIBE world"); err != nil {
-			return err
-		}
-		describe := strings.Replace(testwire.LegacyDescribe(), testwire.Bulk("v"), testwire.Bulk("renamed"), 1)
-		if _, err := io.WriteString(conn, endedMemberAck+describe); err != nil {
-			return err
-		}
-		if err := testwire.ExpectLine(r, renamed); err != nil {
-			return err
-		}
-		_, err := io.WriteString(conn, newStart+"-ERR TIMEOUT reason=ack_timeout expired\r\n")
-		return err
-	}, testwire.MemberHello())
+	describe := testwire.Describe(testwire.Epoch, 2, testwire.Column("renamed", "u8", 1), 1, 2)
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
+		{{Command: "DESCRIBE world", Reply: testwire.LegacyDescribe()}},
+		{{Command: "HELLO 3", Reply: testwire.MemberHello()},
+			{Command: projected, Reply: oldStart + testwire.SlotSchema(0) + testwire.SlotChange(1)},
+			{Command: "ACK 1 GENERATION '" + oldToken + "'", Reply: boundary},
+			{Command: "DESCRIBE world", Reply: endedMemberAck + describe},
+			{Command: renamed, Reply: newStart + "-ERR TIMEOUT reason=ack_timeout expired\r\n"}},
+		{{Command: "DESCRIBE world", Reply: testwire.LegacyDescribe()}},
+		{{Command: "DESCRIBE world", Reply: describe}},
+	})
 	watch, err := parseWatchArgs(append(testwire.MemberArgs(), "--columns", "v"), true)
 	if err != nil {
 		t.Fatal(err)

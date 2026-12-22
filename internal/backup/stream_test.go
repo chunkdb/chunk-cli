@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 				if stdout.String() != fmt.Sprintf("{\"file\":%s,\"bytes\":%d,\"tables\":1,\"files\":2}\n", pathJSON, len(want)) || stderr.Len() != 0 {
 					t.Fatal(stdout.String(), stderr.String())
 				}
-				if info, err := os.Stat(target); err != nil || info.Mode().Perm()&0077 != 0 {
+				if info, err := os.Stat(target); err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 					t.Fatal("backup file is not private", info, err)
 				}
 			} else {
@@ -117,6 +118,9 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 				t.Fatal("temporary backup left behind", entries, err)
+			}
+			if err := os.Remove(target); err != nil {
+				t.Fatal("backup destination still open:", err)
 			}
 		})
 	}

@@ -88,6 +88,7 @@ func TestLoginFor(t *testing.T) {
 		{Options{}, "chunk://bot:p%40ss@h/", "", chunkclient.Login{User: "bot", Password: "p@ss"}},
 		{Options{PasswordFile: file}, "chunk://bot:uri@h/", "env", chunkclient.Login{User: "bot", Password: "from-file"}},
 		{Options{}, "chunk://bot:uri@h/", "env", chunkclient.Login{User: "bot", Password: "uri"}},
+		{Options{User: "bot"}, "chunk://bot:uri@h/", "env", chunkclient.Login{User: "bot", Password: "uri"}},
 		{Options{}, "chunk://bot@h/", "env", chunkclient.Login{User: "bot", Password: "env"}},
 		{Options{User: "admin"}, "chunk://bot:uri@h/", "env", chunkclient.Login{User: "admin", Password: "env"}},
 		{Options{User: "admin", PasswordFile: file}, "chunk://h/", "", chunkclient.Login{User: "admin", Password: "from-file"}},
@@ -107,6 +108,7 @@ func TestLoginFor(t *testing.T) {
 		want string
 	}{
 		{Options{}, "chunk://bot@h/", "no password for user bot"},
+		{Options{User: "admin"}, "chunk://bot:uri@h/", "no password for user admin"},
 		{Options{User: "admin"}, "chunk://h/", "no password for user admin"},
 		{Options{PasswordFile: file}, "chunk://h/", "--password-file needs a user"},
 		{Options{User: "bot", PasswordFile: filepath.Join(t.TempDir(), "missing")}, "chunk://h/", "read the password"},

@@ -16,6 +16,22 @@ import (
 	watchcmd "github.com/chunkdb/chunk-cli/v2/internal/watch"
 )
 
+func TestReplicationGroupWire(t *testing.T) {
+	const statement = "SHOW REPLICATION GROUP"
+	b := testwire.Bulk
+	checkAdminReply(t, statement, testwire.Map("state", b("standalone")), "state = standalone", `"state":"standalone"`)
+	checkAdminReply(t, statement, testwire.Map("state", b("bootstrap_required"), "writes_fenced", "#t\r\n",
+		"elections_fenced", "#t\r\n", "voters", "*0\r\n"), "state = bootstrap_required", `"voters":[]`)
+	voter := testwire.Map("member_id", b("a"), "endpoint", b("a.example:4242"), "peer_user", b("peer_a"))
+	fields := []string{"state", b("bootstrapped"), "writes_fenced", "#t\r\n", "elections_fenced", "#t\r\n", "group_id", b(testwire.Epoch),
+		"member_id", b("a"), "genesis", b(strings.Repeat("b", 64)), "roster_digest", b(strings.Repeat("c", 64)), "voters", "*1\r\n" + voter}
+	checkAdminReply(t, statement, testwire.Map(fields...), "member_id = a", `"peer_user":"peer_a"`)
+	checkAdminReply(t, statement, testwire.Map(append(fields, "commit_term", ":1\r\n", "commit_index", "(18446744073709551615\r\n")...),
+		"commit_index = 18446744073709551615", `"commit_index":"18446744073709551615"`)
+	checkBadAdminReply(t, statement, testwire.Map(append(fields, "commit_term", ":1\r\n", "commit_index", ":-1\r\n")...), "invalid or missing commit_index")
+	checkBadAdminReply(t, statement, testwire.Map("state", b("bootstrap_required"), "writes_fenced", "#t\r\n"), "elections_fenced")
+}
+
 func TestArchiveStatusWire(t *testing.T) {
 	flags := testwire.Map("enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n")
 	status := func(mode, lastError, revision string, extra ...string) string {

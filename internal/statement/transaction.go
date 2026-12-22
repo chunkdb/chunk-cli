@@ -43,11 +43,8 @@ func isWrite(statement string) bool {
 	return len(tokens) > 0 && (strings.EqualFold(tokens[0], "SET") || strings.EqualFold(tokens[0], "DELETE"))
 }
 
-// Transaction is the shell's view of the transaction on its connection. The
-// server keeps one transaction per connection, so the shell follows the
-// replies: a BEGIN that succeeds opens it; COMMIT and ROLLBACK end it
-// whatever they answer, unless the statement did not parse; a CONFLICT
-// ends it (with a ROLLBACK unless it came from COMMIT).
+// Transaction mirrors the connection's transaction state for the shell prompt
+// and the formatting of staged writes.
 type Transaction struct {
 	open bool
 }
@@ -81,6 +78,7 @@ func (t *Transaction) control(client *chunkclient.Client, control txnControl, st
 		parameters = [][]byte{data}
 	}
 	reply, err := client.Do(statement, parameters...)
+	t.open = client.InTransaction()
 	if err == nil {
 		if control == Commit {
 			err = chunkclient.ValidateRevision(string(control), reply, true)
@@ -92,13 +90,6 @@ func (t *Transaction) control(client *chunkclient.Client, control txnControl, st
 			t.open = false
 			return err
 		}
-	}
-	var serverErr *chunkclient.ServerError
-	switch {
-	case err == nil:
-		t.open = control == Begin
-	case control != Begin && errors.As(err, &serverErr) && serverErr.Code != "SYNTAX":
-		t.open = false
 	}
 	if err != nil {
 		return err
@@ -119,7 +110,6 @@ func (t *Transaction) ended(client *chunkclient.Client, statement string, err er
 	if !errors.As(err, &serverErr) || serverErr.Code != "CONFLICT" {
 		return err
 	}
-	t.open = false
 	if ControlOf(statement) != Commit {
 		reply, rollbackErr := client.Do(string(Rollback))
 		if rollbackErr == nil {
@@ -128,8 +118,8 @@ func (t *Transaction) ended(client *chunkclient.Client, statement string, err er
 				client.RejectReply(rollbackErr)
 			}
 		}
+		t.open = client.InTransaction()
 		if rollbackErr != nil {
-			t.open = client.Broken() == nil
 			return fmt.Errorf("%w (the transaction ended and wrote nothing, but ROLLBACK failed: %v)", err, rollbackErr)
 		}
 	}

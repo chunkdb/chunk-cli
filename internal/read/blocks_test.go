@@ -85,6 +85,28 @@ func TestBlockValueLookupWire(t *testing.T) {
 	}
 }
 
+func TestUnprojectedBlockRejectsWiderRow(t *testing.T) {
+	for _, query := range []string{"GET BLOCK 0 0 FROM world", "GET BLOCK 0 0 FROM world WITH VERSION"} {
+		for _, json := range []bool{false, true} {
+			row := "*2\r\n:7\r\n:8\r\n"
+			if strings.HasSuffix(query, "WITH VERSION") {
+				row = "*2\r\n:1\r\n" + row
+			}
+			uri, done := testwire.Script(t, []string{"DESCRIBE world", query}, []string{testwire.LegacyDescribe(), row})
+			args := []string{"--uri", uri}
+			if json {
+				args = append(args, "--json")
+			}
+			var out, failure bytes.Buffer
+			code := cli.Run(append(args, query), strings.NewReader(""), &out, &failure)
+			testwire.Wait(t, done)
+			if code == 0 || out.Len() != 0 || !strings.Contains(failure.String(), "table may have changed") {
+				t.Fatal(code, out.String(), failure.String())
+			}
+		}
+	}
+}
+
 func TestFoundationReadMetadataWire(t *testing.T) {
 	for _, tc := range []struct {
 		statement, reply, want string

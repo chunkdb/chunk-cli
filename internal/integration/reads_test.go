@@ -271,6 +271,37 @@ func TestCLIChunkNull(t *testing.T) {
 	}
 }
 
+func TestCLINameFloorAndScanRevision(t *testing.T) {
+	s := startServer(t, false)
+	s.ok(t, "CREATE TABLE first_grid (v u8) CHUNK 1 x 1")
+	s.ok(t, "CREATE TABLE second_grid (v u8) CHUNK 1 x 1")
+	first := strings.TrimSpace(s.ok(t, "SET BLOCK 0 0 IN first_grid v = 1"))
+	second := strings.TrimSpace(s.ok(t, "SET BLOCK 1 0 IN first_grid v = 2"))
+	s.ok(t, "SWAP TABLES first_grid, second_grid")
+	var firstFloor string
+	for _, point := range []string{"0 0", "1 0"} {
+		out := s.ok(t, "--json", "GET BLOCK "+point+" FROM second_grid WITH VERSION")
+		var row struct{ Version uint64 }
+		if err := json.Unmarshal([]byte(out), &row); err != nil || row.Version == 0 {
+			t.Fatalf("invalid block: %q", out)
+		}
+		version := strconv.FormatUint(row.Version, 10)
+		if version == first || version == second {
+			t.Fatalf("expected a new name floor, got %s", version)
+		}
+		if point == "0 0" {
+			firstFloor = version
+		} else if version != firstFloor {
+			t.Fatalf("different name floors: %s and %s", firstFloor, version)
+		}
+	}
+	out := s.ok(t, "--json", "SCAN CHUNKS FROM second_grid SINCE "+first)
+	var page struct{ Chunks [][]uint64 }
+	if err := json.Unmarshal([]byte(out), &page); err != nil || len(page.Chunks) != 1 || len(page.Chunks[0]) != 3 || page.Chunks[0][0] != 1 {
+		t.Fatalf("SINCE must filter by stored revision: %q", out)
+	}
+}
+
 func TestCLIChunksAndAreas(t *testing.T) {
 	s := startServer(t, false)
 	s.ok(t, createWorld)
@@ -354,10 +385,19 @@ func TestCLIChunksAndAreas(t *testing.T) {
 	if !strings.HasPrefix(out, "wrote ") || !strings.HasSuffix(out, " bytes to "+file+"\n") {
 		t.Fatalf("--out: %q", out)
 	}
-	written := strings.TrimSpace(s.ok(t, "--in", file, "SET CHUNK 5 5 IN world $1"))
+	written := strings.TrimSpace(s.ok(t, "--in", file, "SET CHUNK 5 5 IN world $1 IF ABSENT"))
 	s.failsCode(t, 2, "VERSION_MISMATCH current="+written, "--in", file, "SET CHUNK 5 5 IN world $1 IF VERSION 1")
 	if out := s.ok(t, "GET BLOCK 11 10 FROM world COLUMNS id, name, blob"); out != "id = 5\nname = 'hi'\nblob = x'00ff0d0a'\n" {
 		t.Fatalf("block of the loaded chunk: %q", out)
+	}
+	// Another writer populated a different block after the destination read.
+	if out := s.ok(t, "--json", "GET CHUNK 7 7 FROM world"); out != "null\n" {
+		t.Fatalf("destination was already present: %q", out)
+	}
+	s.ok(t, "SET BLOCK 14 14 IN world id = 99")
+	s.failsCode(t, 2, "VERSION_MISMATCH", "--in", file, "SET CHUNK 7 7 IN world $1 IF ABSENT")
+	if out := s.ok(t, "GET BLOCK 14 14 FROM world COLUMNS id"); out != "id = 99\n" {
+		t.Fatalf("lost concurrent write: %q", out)
 	}
 	s.fails(t, "reply of bytes", "--out", file, "PING")
 	s.fails(t, "no such file", "--in", filepath.Join(t.TempDir(), "missing"), "SET CHUNK 5 5 IN world $1")
