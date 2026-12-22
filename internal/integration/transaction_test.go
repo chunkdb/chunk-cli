@@ -324,16 +324,16 @@ func TestCLITransactionReadsAcrossTables(t *testing.T) {
 	sh.expect("BEGIN", "OK\nchunk*> ", "")
 	sh.expect("GET BLOCK 0 0 FROM palette", "kind = 8\nchunk*> ", "")
 	sh.expect("SET BLOCK 0 0 IN world n = 2", "(applies at COMMIT)\nchunk*> ", "")
-	sh.expect("SET BLOCK 0 0 IN palette kind = 9", "chunk*> ", "error: INVALID_ARGUMENT reason=invalid_argument")
-	sh.expect("GET BLOCK 0 0 FROM palette", "kind = 8\nchunk*> ", "")
+	sh.expect("SET BLOCK 0 0 IN palette kind = 9", "(applies at COMMIT)\nchunk*> ", "")
+	sh.expect("GET BLOCK 0 0 FROM palette", "kind = 9\nchunk*> ", "")
 	sh.expect("GET BLOCK 0 0 FROM world", "n = 2\nchunk*> ", "")
 	if out, errOut := sh.send("COMMIT"); errOut != "" || !strings.HasSuffix(out, "\nchunk> ") {
-		t.Fatalf("COMMIT after a refused write: %q, %q", out, errOut)
+		t.Fatalf("COMMIT of two tables: %q, %q", out, errOut)
 	}
 	if out := s.ok(t, "GET BLOCK 0 0 FROM world"); out != "n = 2\n" {
 		t.Fatalf("first table after COMMIT: %q", out)
 	}
-	if out := s.ok(t, "GET BLOCK 0 0 FROM palette"); out != "kind = 8\n" {
+	if out := s.ok(t, "GET BLOCK 0 0 FROM palette"); out != "kind = 9\n" {
 		t.Fatalf("second table after COMMIT: %q", out)
 	}
 	if code := sh.exit(); code != 0 {
