@@ -20,6 +20,8 @@ chunk-cli version
 chunk-cli help
 ```
 
+`chunk-cli version` prints the installed v2 module version or `2.0.0-dev` for an untagged build.
+
 ## Options
 
 | Option | Meaning |
@@ -58,8 +60,10 @@ Type `help` in the shell for the statement list.
 A block is one cell with named values.
 A chunk groups blocks under a version, which changes when its stored data changes.
 A schema version identifies the columns used to encode the chunk.
-A revision orders committed changes within a table.
-Within one table epoch, committed chunk versions are revisions and can be compared numerically.
+A revision orders committed changes within a table epoch. Use the reported chunk version as the token for `IF VERSION`.
+On ordinary tables, `SWAP TABLES`, `ALTER TABLE ... RENAME TO` and `RESTORE TABLE` can raise the minimum version reported under a table name.
+Two older chunks written at different revisions can then show the same version even within one epoch.
+For WATCH, save the event's epoch and revision. For SCAN, keep the page's epoch and position and use its `after` coordinate for pagination.
 `DESCRIBE` includes the epoch, completed revision frontier, dimensions, block columns and chunk columns.
 A building index appears in its `indexes` list with the completed and total chunk counters. Once ready, the entry shows its definition and state.
 A table with CHECK constraints adds `checks:` with one `name (condition)` line each; a fenced table ends with `fenced = <reason>`.
@@ -103,12 +107,13 @@ With WHERE or a BLOCKS selection, the count and rows show only the retained bloc
 `SCAN CHUNKS FROM table AREA cx0 cy0 [cz0] TO cx1 cy1 [cz1]` or `AREA AROUND cx cy [cz] RADIUS r` lists the chunks inside the area, in coordinate order. Put the selector immediately after the table name. The CLI refuses a page with a chunk outside the area.
 `SCAN CHUNKS FROM table BLOCKS x0 y0 [z0] TO x1 y1 [z1]` keeps chunks with blocks inside those bounds. With `WITH DATA`, each form contains only the selected blocks.
 With BLOCKS, LIMIT can count excluded candidates and `after` can lie outside the selection. Copy that chunk coordinate into the next page. BLOCKS or WHERE with SINCE requires WITH DATA, and a null form tells the consumer to remove the chunk from its filtered copy.
-`SINCE` includes retained deletions and skips versions at or below the supplied revision.
+`SINCE` includes retained deletions and selects chunks whose stored change revision exceeds the supplied revision. The minimum reported version has no effect on this filter.
 The page retains its table epoch, nullable completed frontier and retained deletion floor.
 If the supplied revision precedes that floor, start a fresh snapshot before resuming changes.
 `COMPACT TOMBSTONES` prints the resulting retained deletion floor.
 
 `GET BLOCK ... WITH VERSION` adds a nullable chunk version beside the values.
+If the table gains a column during an unprojected read, the CLI can reject the wider row. Repeat the read to get the updated column names and values.
 The version is `NULL` for never-written chunks, collected empty chunks and transaction-private modified chunks.
 An absent block can still have a retained committed chunk version.
 `WITH SCHEMA` adds the schema version to a block or area read.
@@ -198,14 +203,15 @@ chunk-cli --uri "$CHUNKDB_URI" --json "GET BLOCK 16 16 FROM world WITH VERSION W
 {"version":null,"schema_version":1,"values":null}
 ```
 
-Use a version from a non-NULL chunk reply for a conditional write.
+Use one server address and a version from a non-NULL chunk reply for a conditional write.
+When copying the form to an empty destination, guard the first write with `IF ABSENT` so a concurrent writer's blocks survive.
 
 ```sh docs-check-shell
 chunk-cli --uri "$CHUNKDB_URI" "GET CHUNK 0 0 FROM world" > chunk.txt
 read -r label separator version < chunk.txt
 chunk-cli --uri "$CHUNKDB_URI" "SET BLOCK 1 1 IN world kind = 3 IF VERSION $version"
 chunk-cli --uri "$CHUNKDB_URI" --out chunk.bin "GET CHUNK 0 0 FROM world"
-chunk-cli --uri "$CHUNKDB_URI" --in chunk.bin 'SET CHUNK 1 0 IN world $1'
+chunk-cli --uri "$CHUNKDB_URI" --in chunk.bin 'SET CHUNK 1 0 IN world $1 IF ABSENT'
 chunk-cli --uri "$CHUNKDB_URI" "GET BLOCK 3 1 FROM world"
 ```
 
@@ -321,7 +327,8 @@ After a schema change, old chunk files may fail with `SCHEMA_MISMATCH`.
 Full chunk imports replace block data and chunk columns.
 `SET CHUNK ... COLUMNS ... $1` preserves chunk columns and replaces only the selected block columns.
 `SET CHUNK ... META name=$1` updates chunk columns using scalar parameters rather than a chunk-form file.
-`IF ABSENT` admits only an absent chunk identity; it cannot be combined with `IF VERSION`.
+`IF ABSENT` accepts an unpopulated chunk, including a retained empty chunk. Use it separately from `IF VERSION`.
+If another writer populated the destination, read it again, merge your changes and guard the replacement with the destination's current version.
 For statement options, see [CQL names, values and options](https://github.com/chunkdb/chunkdb/blob/main/docs/cql/names-values-and-options.md).
 For connection state, see [Transactions](TRANSACTIONS.md).
 
@@ -373,6 +380,8 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
+| SHOW REPLICATION GROUP | Statement on one endpoint. See [Managed replication](CONNECTION.md#managed-replication). |
+| REPLICATION HELLO, REPLICATION FETCH | Raw statements in a dedicated peer shell on one endpoint. |
 | CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE and DROP take IF EPOCH. SHOW SLOTS accepts ON and PREFIX. See [Feed](FEED.md). |
 | APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). The server refuses APPLY GROUP until commit-group replication is available. |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |

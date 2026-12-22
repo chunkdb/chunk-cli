@@ -25,7 +25,7 @@ func printBlock(w io.Writer, schema *chunkclient.Schema, names []string, reply c
 	if err != nil {
 		return err
 	}
-	if reply.Kind != chunkclient.KindArray || len(reply.Items) < len(columns) {
+	if reply.Kind != chunkclient.KindArray || len(reply.Items) < len(columns) || len(names) == 0 && len(reply.Items) != len(columns) {
 		return fmt.Errorf("GET BLOCK: expected %d values, got a %s of %d (the table may have changed)", len(columns), reply.Kind, len(reply.Items))
 	}
 	for i, column := range columns {

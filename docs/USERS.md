@@ -21,7 +21,7 @@ OK
 OK
 ```
 
-The CLI computes a password verifier from `--new-password-file` or a repeated terminal prompt.
+The CLI computes a password verifier from `--new-password-file` or asks twice on a [supported terminal](CONNECTION.md#connect-to-chunkdb). Use the file option when input is redirected.
 The same options work with `ALTER USER bot PASSWORD`.
 `CREATE USER IF NOT EXISTS bot PASSWORD` keeps an existing user unchanged.
 A user may change their own password.

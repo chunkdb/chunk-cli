@@ -158,8 +158,7 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			return err
 		}
 		key := watchSchemaKey{position.Epoch, version}
-		schemas[key] = columns
-		metadata[key] = schemaMetadata
+		cacheWatchSchema(schemas, metadata, key, columns, schemaMetadata)
 		if json {
 			fields = append(fields, output.Field{Key: "version", Value: version}, output.Field{Key: "columns", Value: output.SchemaColumnsJSON(items[4], columns)})
 		}
@@ -215,8 +214,7 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			}
 			key = watchSchemaKey{schema.Epoch, schema.Version}
 			columns = schema.Columns
-			schemas[key] = columns
-			metadata[key] = schemaMetadataOf(schema)
+			cacheWatchSchema(schemas, metadata, key, columns, schemaMetadataOf(schema))
 		}
 		info, found := metadata[key]
 		if !found {
@@ -436,6 +434,29 @@ func watchMessages(out *bytes.Buffer, push []chunkclient.Value, index int) ([]an
 type watchSchemaKey struct {
 	epoch   string
 	version uint64
+}
+
+// Keep recent layouts for replay. On a miss, the event decoder requires
+// DESCRIBE to match the requested epoch and version before printing a row.
+const watchSchemaLimit = 8
+
+func cacheWatchSchema(schemas map[watchSchemaKey][]chunkclient.Column, metadata map[watchSchemaKey]watchSchemaMetadata, key watchSchemaKey, columns []chunkclient.Column, info watchSchemaMetadata) {
+	if _, known := schemas[key]; !known && len(schemas) >= watchSchemaLimit {
+		var oldest watchSchemaKey
+		first := true
+		for candidate := range schemas {
+			if candidate.epoch != key.epoch {
+				oldest = candidate
+				break
+			}
+			if first || candidate.version < oldest.version {
+				oldest, first = candidate, false
+			}
+		}
+		delete(schemas, oldest)
+		delete(metadata, oldest)
+	}
+	schemas[key], metadata[key] = columns, info
 }
 
 func schemaMetadataOf(schema *chunkclient.Schema) watchSchemaMetadata {

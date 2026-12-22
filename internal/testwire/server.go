@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,6 +98,8 @@ func Serve(t *testing.T, flow func(net.Conn, *bufio.Reader) error, hello ...stri
 
 type Exchange struct{ Command, Reply string }
 
+// ServeExchanges assigns sessions in connection order. A watch can keep its
+// stream open while the client checks metadata on another connection.
 func ServeExchanges(t *testing.T, sessions [][]Exchange) (string, <-chan error) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -107,13 +110,22 @@ func ServeExchanges(t *testing.T, sessions [][]Exchange) (string, <-chan error) 
 	done := make(chan error, 1)
 	go func() {
 		defer listener.Close()
+		var workers sync.WaitGroup
+		var first sync.Once
+		var failure error
+		fail := func(err error) {
+			first.Do(func() {
+				failure = err
+				listener.Close()
+			})
+		}
 		for _, session := range sessions {
 			conn, err := listener.Accept()
 			if err != nil {
-				done <- err
-				return
+				fail(err)
+				break
 			}
-			err = func() error {
+			workers.Go(func() {
 				defer conn.Close()
 				conn.SetDeadline(time.Now().Add(4 * time.Second))
 				r := bufio.NewReader(conn)
@@ -123,25 +135,23 @@ func ServeExchanges(t *testing.T, sessions [][]Exchange) (string, <-chan error) 
 				for _, exchange := range session {
 					if exchange.Command == "" {
 						if b, err := r.ReadByte(); !errors.Is(err, io.EOF) {
-							return fmt.Errorf("expected client to disconnect without sending another statement, got %q: %v", b, err)
+							fail(fmt.Errorf("expected client to disconnect without sending another statement, got %q: %v", b, err))
 						}
-						return nil
+						return
 					}
 					if err := ExpectLine(r, exchange.Command); err != nil {
-						return err
+						fail(err)
+						return
 					}
 					if _, err := io.WriteString(conn, exchange.Reply); err != nil {
-						return err
+						fail(err)
+						return
 					}
 				}
-				return nil
-			}()
-			if err != nil {
-				done <- err
-				return
-			}
+			})
 		}
-		done <- nil
+		workers.Wait()
+		done <- failure
 	}()
 	return "chunk://" + listener.Addr().String() + "/", done
 }

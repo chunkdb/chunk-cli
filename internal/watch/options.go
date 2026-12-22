@@ -31,18 +31,21 @@ type Options struct {
 	columns     []string
 	json        bool
 	slot        string
+	partitions  []uint8
 	member      string
 	takeover    bool
 	ackEvery    uint64
 	noReconnect bool
 	delivered   *Position
+	stderr      io.Writer
 	initialArea string
 	areaInput   bool
 	areas       *watchAreaInput
 	replication bool
 	// catalog streams WATCH CATALOG instead of a table.
-	catalog bool
-	after   Position
+	catalog        bool
+	rebuildCatalog bool
+	after          Position
 }
 
 // wantsCatalog reports whether watch arguments ask for WATCH CATALOG.
@@ -224,11 +227,12 @@ func parseWatchArgs(args []string, json bool) (Options, error) {
 			opts.statement += " MEMBER '" + opts.member + "'"
 		}
 		if partitions != "" {
-			clause, err := watchPartitionClause(partitions)
+			clause, selected, err := watchPartitionClause(partitions)
 			if err != nil {
 				return Options{}, err
 			}
 			opts.statement += clause
+			opts.partitions = selected
 		}
 	}
 	var areaClause strings.Builder
@@ -280,21 +284,23 @@ func parseWatchArgs(args []string, json bool) (Options, error) {
 	return opts, nil
 }
 
-func watchPartitionClause(partitions string) (string, error) {
+func watchPartitionClause(partitions string) (string, []uint8, error) {
 	numbers := strings.Split(partitions, ",")
+	var selected []uint8
 	var seen [256]bool
 	for i, number := range numbers {
 		id, err := strconv.ParseUint(number, 10, 8)
 		if err != nil {
-			return "", fmt.Errorf("--partition: expected a number from 0 to 255, got %q", number)
+			return "", nil, fmt.Errorf("--partition: expected a number from 0 to 255, got %q", number)
 		}
 		if seen[id] {
-			return "", fmt.Errorf("--partition: duplicate partition %d", id)
+			return "", nil, fmt.Errorf("--partition: duplicate partition %d", id)
 		}
 		seen[id] = true
+		selected = append(selected, uint8(id))
 		numbers[i] = strconv.FormatUint(id, 10)
 	}
-	return " PARTITION " + strings.Join(numbers, ", "), nil
+	return " PARTITION " + strings.Join(numbers, ", "), selected, nil
 }
 
 // Parse combines watch flags with the default routing table and JSON setting.

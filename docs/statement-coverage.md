@@ -1,8 +1,10 @@
 # Statement and reply coverage
 
-This audit covers chunkdb `a298ced2c720fca2ec9ffd3d087b3748428a83c3` from `origin/main`. The [CQL parser][parser] defines accepted grammar. The [CQL reference][reference] documents semantic restrictions, and the [wire reference][wire] and server reply writers define the response shapes. CLI links point to the entry point or decoder.
+This audit covers chunkdb `fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228` from `origin/main`. The [CQL parser][parser] defines accepted grammar. The [CQL reference][reference] documents semantic restrictions, and the [wire reference][wire] and server reply writers define the response shapes. CLI links point to the entry point or decoder.
 
 **Statement** means `chunk-cli [options] "<CQL>"` or a line in `chunk-cli shell`. [The statement executor][exec] sends the original CQL. Use the stream and transaction commands where the server keeps state on a connection. Coordinates below take two or three axes as required by the table. Options through the generic command retain server syntax and ordering rules.
+
+Use a single endpoint for all `IF VERSION` guards, connection IDs and peer commands. See [address selection](CONNECTION.md#several-addresses-for-one-table).
 
 ## Statements
 
@@ -39,6 +41,8 @@ This audit covers chunkdb `a298ced2c720fca2ec9ffd3d087b3748428a83c3` from `origi
 | `WATCH AREA bounds [, AREA bounds ...]` | [`watch table --area-input`][watch-area] reads replacements from stdin of an ordinary watch |
 | `ACK revision [GENERATION 'generation']`<br>`UNWATCH` | [`watch --slot`][consume] acknowledges printed eligible events, with generation for members. Ctrl-C sends UNWATCH on that stream and drains it through OK. |
 | `WATCH CATALOG [AFTER epoch revision]`<br>`WATCH table REPLICATION [AFTER epoch revision]` | [`watch --catalog` / `watch table --replication`][watch], with `--after` |
+| `SHOW REPLICATION GROUP` | Statement → [managed group status][group]. |
+| `REPLICATION HELLO 'group' 'member' 'genesis' 'roster'`<br>`REPLICATION FETCH term index [OFFSET bytes]` | Raw CQL in a [dedicated shell](CONNECTION.md#managed-replication). The CLI has no peer synchronization helper. |
 | `APPLY $1`<br>`APPLY CATALOG $1`<br>`SHOW APPLIED CATALOG` | Statement at one endpoint, with `--in push.resp` for APPLY → [reply dispatch][dispatch]. See [Feed](FEED.md). |
 | `APPLY GROUP $1 [$2 ...]` | Raw Exec only: [parser][apply-parser] accepts this reserved command and [admission][apply-unavailable] returns `INVALID_ARGUMENT`. Use the documented numbered `--in` syntax to send the statement. No group success reply exists on this baseline. |
 | `CREATE USER [IF NOT EXISTS] name VERIFIER literal/$n [MANAGES USERS] [REQUIRE CHANNEL BINDING]`<br>`ALTER USER name VERIFIER literal/$n`, `ADD VERIFIER literal/$n`, `DROP OLD VERIFIER`, `[NO] MANAGES USERS`, `[NO] REQUIRE CHANNEL BINDING`, `LIMIT max_connections=n, statements_per_sec=n` (either or both)<br>`DROP USER [IF EXISTS] name` | Statement. [`PASSWORD` / `ADD PASSWORD`][password] sends the corresponding verifier |
@@ -57,7 +61,8 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | Server reply shape | CLI decoder or renderer |
 | --- | --- |
 | `+SCRAM server-first`<br>successful HELLO/AUTH map with `protocol`, `server_version`, `max_line_bytes`, `max_parameters`, `max_area_chunks`, `max_response_bytes`, `max_scan_limit`, nullable `server_signature`, `connection_id`, `features`, `options`, `not_applied`, `idle_timeout_ms`, `limits`, `replication` | [Login][login] consumes the challenge and verifies the server signature. [HELLO reader][hello-reader] and [extensions][hello-extensions] check negotiated metadata. [`hello`][hello-output] prints the accepted map. |
-| HELLO nested maps include applied `options`, `not_applied` names with `{reason}`, `replication {role,read_only}`, and `limits {max_area_chunks,max_area_response_bytes,txn_max_written_chunks,txn_max_read_chunks,max_watches,max_returning_rows,max_expression_nodes,max_message_bytes}` | [HELLO extensions][hello-extensions] and [output][hello-output]. |
+| HELLO nested maps include applied `options`, `not_applied` names with `{reason}`, `replication {role,read_only,group?}`, and `limits {max_area_chunks,max_area_response_bytes,txn_max_written_chunks,txn_max_read_chunks,max_watches,max_returning_rows,max_expression_nodes,max_message_bytes}` | [HELLO extensions][hello-extensions] and [output][hello-output]. |
+| HELLO group state, fences and available identity fields. SHOW REPLICATION GROUP also includes managed voters and the optional unsigned 64-bit pair `commit_term`, `commit_index` when fetch is available. | [Group decoder][group] and [formatter][output]. |
 | `+OK`, `+PONG`, `+applied`, `+skipped` | [Common validators][admin] and [formatter][output]. BEGIN/ROLLBACK use [the shell transaction][txn], and UNWATCH drains to OK. |
 | Committed revision for writes without RETURNING<br>retained deletion floor for COMPACT<br>null for staged writes<br>nullable revision for COMMIT | [Statement dispatch][dispatch] and [shell transaction][txn]. |
 | GET BLOCK row or null<br>`[version,row_or_null]`, `[schema_version,row_or_null]` or `[version,schema_version,row_or_null]` with metadata | [Typed block output][block] and [metadata][metadata]. Versions can be null even with values. |
@@ -126,19 +131,19 @@ OK
 {"applied":true,"version":1,"rows":[{"x":2,"y":3,"values":{"x":9}}]}
 ```
 
-[parser]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/cql.cpp#L1251
-[reference]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/docs/cql/statement-families.md
-[wire]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/docs/PROTOCOL.md
-[protocol-source]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/protocol.cpp#L40
-[command-source]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/engine_cql.cpp
-[returning-source]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/returning.cpp#L144
-[feed-source]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/feed_protocol.cpp
-[catalog-source]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/catalog_feed.cpp#L39
-[slot-source]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/slot_watch.cpp#L765
-[apply-parser]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/cql.cpp#L1806
-[apply-unavailable]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/engine_cql.cpp#L2207
-[server-error]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/src/protocol.cpp#L48
-[terminal]: https://github.com/chunkdb/chunkdb/blob/a298ced2c720fca2ec9ffd3d087b3748428a83c3/docs/protocol/connection-closing-replies.md
+[parser]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/cql.cpp#L1251
+[reference]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/docs/cql/statement-families.md
+[wire]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/docs/PROTOCOL.md
+[protocol-source]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/protocol.cpp#L40
+[command-source]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/engine_cql.cpp
+[returning-source]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/returning.cpp#L144
+[feed-source]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/feed_protocol.cpp
+[catalog-source]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/catalog_feed.cpp#L39
+[slot-source]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/slot_watch.cpp#L765
+[apply-parser]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/cql.cpp#L1830
+[apply-unavailable]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/engine_cql.cpp#L2250
+[server-error]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/protocol.cpp#L48
+[terminal]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/docs/protocol/connection-closing-replies.md
 [exec]: ../internal/statement/execute.go#L20
 [block]: ../internal/read/chunk.go#L16
 [metadata]: ../internal/read/read_metadata.go#L15
@@ -154,20 +159,21 @@ OK
 [dispatch]: ../internal/statement/reply.go#L13
 [schema]: ../internal/output/schema.go#L15
 [migrations]: ../internal/statement/migrations.go#L186
-[txn]: ../internal/statement/transaction.go#L57
+[txn]: ../internal/statement/transaction.go#L54
 [txn-file]: ../internal/statement/transaction_file.go#L61
 [slots]: ../internal/chunkclient/features.go#L195
-[watch]: ../internal/watch/options.go#L111
-[watch-area]: ../internal/watch/area_input.go#L38
-[consume]: ../internal/watch/watch.go#L315
-[password]: ../internal/connect/password.go#L89
+[watch]: ../internal/watch/options.go#L114
+[watch-area]: ../internal/watch/area_input.go#L44
+[consume]: ../internal/watch/watch.go#L344
+[password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
-[login]: ../internal/chunkclient/client.go#L212
+[login]: ../internal/chunkclient/client.go#L213
 [hello-output]: ../internal/connect/connection.go#L321
 [resp]: ../internal/chunkclient/resp.go#L169
 [output]: ../internal/output/value.go#L120
-[hello-reader]: ../internal/chunkclient/client.go#L300
+[hello-reader]: ../internal/chunkclient/client.go#L301
 [hello-extensions]: ../internal/chunkclient/hello_options.go#L95
+[group]: ../internal/chunkclient/replication_group.go
 [admin]: ../internal/chunkclient/statement_reply.go#L68
 [form]: ../internal/chunkclient/chunk_section_values.go#L56
 [page]: ../internal/read/area_page.go#L237
@@ -177,13 +183,13 @@ OK
 [start-watch]: ../internal/watch/member.go#L26
 [position]: ../internal/chunkclient/watch.go#L86
 [member]: ../internal/chunkclient/watch_member.go#L21
-[watch-schema]: ../internal/watch/events.go#L454
+[watch-schema]: ../internal/watch/events.go#L475
 [watch-event]: ../internal/watch/events.go#L64
-[watch-events]: ../internal/watch/events.go#L411
-[chunk-push]: ../internal/watch/events.go#L507
+[watch-events]: ../internal/watch/events.go#L409
+[chunk-push]: ../internal/watch/events.go#L528
 [catalog]: ../internal/watch/catalog.go#L73
 [catalog-resume]: ../internal/watch/catalog.go#L46
-[rebalance]: ../internal/watch/member.go#L79
+[rebalance]: ../internal/watch/member.go#L85
 [inventory]: ../internal/watch/catalog.go#L15
 [catalog-record]: ../internal/chunkclient/statement_reply.go#L338
 [schema-json]: ../internal/output/schema.go#L137
@@ -192,7 +198,7 @@ OK
 [error-reader]: ../internal/chunkclient/resp.go#L378
 [error-output]: ../internal/output/errors.go#L12
 [error-classes]: ../internal/chunkclient/errors.go#L74
-[terminal-reader]: ../internal/chunkclient/errors.go#L91
+[terminal-reader]: ../internal/chunkclient/errors.go#L97
 [migrations-list]: ../internal/statement/migrations.go#L214
 [index-reader]: ../internal/chunkclient/indexes.go#L15
 [index-output]: ../internal/output/schema.go#L85

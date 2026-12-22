@@ -21,8 +21,14 @@ type watchAreaCommand struct {
 
 type watchAreaInput struct {
 	commands <-chan watchAreaCommand
-	stderr   io.Writer
 	current  string
+	cut      Position
+}
+
+// A receipt can precede a resync for dropped changes in the previous areas.
+// Only a printed event can establish coverage of that boundary.
+func (a *watchAreaInput) coveredBy(p Position) bool {
+	return a.cut.Epoch == "" || a.cut.Epoch == p.Epoch && a.cut.Revision <= p.Revision
 }
 
 func (a *watchAreaInput) withCurrentArea(statement, initial string) string {

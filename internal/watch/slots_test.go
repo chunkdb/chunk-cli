@@ -79,7 +79,7 @@ func TestSlotWatchCancelBeforeWriteReturnsDoesNotAcknowledge(t *testing.T) {
 func TestPartitionedSlotWatchWire(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	watch, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--partition", "0,2"}, false)
+	watch, err := parseWatchArgs([]string{"world", "--slot", "consumer", "--partition", "0,2", "--no-reconnect"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +253,23 @@ func TestSlotWatchReportsAckError(t *testing.T) {
 		t.Fatalf("ACK error: %v", err)
 	}
 	testwire.Wait(t, done)
+}
+
+func TestSlotWatchAdmissionRefusalAllowsNextACK(t *testing.T) {
+	const statement = "WATCH world SLOT 'consumer'"
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
+		{{Command: "DESCRIBE world", Reply: testwire.LegacyDescribe()}},
+		{{Command: statement, Reply: "+OK " + testwire.Epoch + " 0\r\n" + testwire.SlotChange(1)},
+			{Command: "ACK 1", Reply: "-ERR BUSY reason=user_admission_memory refused\r\n" + testwire.SlotChange(2)},
+			{Command: "ACK 2", Reply: "-ERR BUSY reason=reply_budget terminal\r\n"}},
+	})
+	var out, failure bytes.Buffer
+	err := Run(t.Context(), connect.Options{URI: uri, Timeout: time.Second}, Options{table: "world", statement: statement, slot: "consumer", ackEvery: 1},
+		cliout.Console{Out: &failure}, &out)
+	testwire.Wait(t, done)
+	if !connect.HasServerReason(err, "BUSY", "reply_budget") || !strings.Contains(failure.String(), "ACK: BUSY reason=user_admission_memory") || !strings.Contains(out.String(), "change revision 2 ") {
+		t.Fatal(err, out.String(), failure.String())
+	}
 }
 
 func TestWatchBlockedOutputCancellationSendsUnwatch(t *testing.T) {

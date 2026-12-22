@@ -129,6 +129,11 @@ After the change prints, press Ctrl-C to stop the watch. The [world example scri
 - `--json` prints one JSON object per line, including before/after rows and event metadata.
 
 Slot names match `[a-z_][a-z0-9_]*` and contain 1–63 bytes.
+
+For `--columns`, the CLI checks the table epoch and schema version again on the same endpoint after WATCH opens. Allow a second connection for this check. If the layout changes during setup, restart the watch. If a historical layout is no longer available for decoding, rebuild from a fresh snapshot.
+
+With a manual slot, save the position through which your copy is complete. A slot start alone can precede a required resync. Without `--after`, reconnects before the first printed change, chunks, progress or resync event leave the resume position to the server. The CLI still stops if another consumer has advanced a held partition since the first start, or if the table epoch or partition count has changed.
+If the slot starts ahead of your saved position in the same epoch, the CLI stops before acknowledging later changes. Rebuild your copy before resuming.
 Creating and dropping slots requires `ADMIN`.
 Watching requires `READ`; watching another user's slot also requires `ADMIN` on `*`.
 
@@ -156,6 +161,7 @@ Schema events carry dimensions, block columns and chunk columns. Schema events a
 Progress advances the completed frontier without a mutation.
 Progress is ACK-eligible, but never starts or extends the oldest unacknowledged mutation's deadline.
 Schema, resync, catalog and unknown events are not ACK-eligible.
+If a statement quota or memory admission limit rejects an ACK during streaming, the CLI reports the refusal on stderr and continues. A later cumulative ACK can cover those events. Until then, expect possible replay.
 Unknown push kinds are fully decoded and ignored without consuming an ordinary reply.
 Resync includes nullable `parent_epoch` and `fork_revision` for lineage checks.
 
@@ -170,6 +176,8 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --partition 2,3
 ```
 
 Run the two watches in separate terminals. Each watch acknowledges all the partitions it holds after printing eligible events. If you omit `--partition`, the watch holds every partition. A commit that touches several partitions can reach multiple watches at the same revision with different chunks. Use `SHOW SLOTS ON world` to see each partition's acknowledgement, attachment, peer and time since its last ACK. The slot retains history from the lowest acknowledgement, so a partition left behind can cause the entire slot to be lost.
+
+For a manual watch, `--after` applies to every partition you select. When a slot can span several partitions, the CLI checks their saved acknowledgements with SHOW SLOTS on a second connection to the same endpoint. If your copy has a different checkpoint for each partition, resume them separately.
 
 ## Join a slot group
 
@@ -197,7 +205,8 @@ WATCH AREA 1 0 TO 1 0, AREA 3 0 TO 3 0
 ```
 
 The reply is `area <epoch>:<revision>` after the old areas' pushes and before changes for the new areas. With `--json` it is `{"type":"area","position":{"epoch":"…","revision":…}}`.
-A refused replacement prints the error to stderr and keeps the old areas. Area replacement keeps any channel filter, and reconnection uses the last confirmed areas.
+A rejected filter, statement quota or memory admission refusal prints an error to stderr. The old areas stay active and you can submit another replacement. Area replacement keeps any channel filter.
+The `area` reply confirms the new filter. Only printed events or progress establish coverage through that position. A disconnect before coverage stops the watch with a rebuild error. Otherwise it resumes with the last confirmed areas.
 
 ## Publish a message
 
@@ -278,8 +287,8 @@ Each later event prints one `action kind name` line per change, with `on <table>
 Catalog slot records include the same `filters.channels` as SHOW SLOTS. On the first resume from a position saved before that field was added, the server sends a resync and a fresh snapshot.
 `whole` is true when a snapshot contains every table identity. When the server sends a `marker`, it distinguishes `snapshot`, `delta` and `incomplete` in both text and JSON. JSON renders the table record's binary `block_schema` and `chunk_schema` histories as hex strings when present.
 An authorized catalog watch can also see user records change when a DROP TABLE removes grants or a RENAME TO moves them.
-A `resync` line means the server could not continue from the last position. Rebuild your copy from a complete snapshot.
-Pass `--after <epoch:revision>` to resume a catalog you already initialized from a complete snapshot. Before a complete snapshot is printed, or after a resync or incomplete snapshot, the CLI reconnects without AFTER. Deltas and progress during a rebuild do not establish a resume position.
+On `resync`, discard your previous view and rebuild from a complete snapshot. Every automatic reconnect requests a fresh snapshot without AFTER and prints `resync` before the new data.
+Use `--after <epoch:revision>` manually only for a catalog initialized from a complete snapshot under the same user and unchanged visibility, including MANAGES USERS. After an incomplete snapshot or a change in permissions, omit `--after` even if you have seen later deltas or progress.
 With `catalog_revision` enabled, an exact current position can resume after a restart. Otherwise the server requests a rebuild and sends a fresh snapshot.
 See the server's [WATCH CATALOG reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/watch-catalog.md) for the event rules.
 
@@ -300,7 +309,7 @@ chunk-cli --uri "$RECEIVER_URI" --in catalog-snapshot.resp 'APPLY CATALOG $1'
 chunk-cli --uri "$RECEIVER_URI" --json 'SHOW APPLIED CATALOG'
 ```
 
-`APPLY CATALOG` prints the saved `epoch` and `revision`. After a disconnect or apply error, stop forwarding later pushes and query `SHOW APPLIED CATALOG` on the receiver. If it returns a saved position, resume WATCH CATALOG on the source with AFTER using that epoch and revision. In the CLI the equivalent is `watch --catalog --after <epoch:revision>`. If the position is null or the source sends resync, obtain a complete snapshot before sending more deltas or progress. An authorized `SHOW STATUS` also includes the saved position under `applied_catalog`.
+`APPLY CATALOG` prints the saved `epoch` and `revision`. After a disconnect or apply error, stop forwarding later pushes and query `SHOW APPLIED CATALOG` on the receiver. If it returns a saved position for a complete view and the source user and visibility are unchanged, resume WATCH CATALOG with AFTER using that epoch and revision. In the CLI the equivalent is `watch --catalog --after <epoch:revision>`. Otherwise, or if the source sends resync, obtain a complete snapshot before sending more deltas or progress. An authorized `SHOW STATUS` also includes the saved position under `applied_catalog`.
 
 The server parses `APPLY GROUP $1 $2 …` but currently refuses it. Its numbered input syntax is `chunk-cli --uri "$RECEIVER_URI" --in first.resp --in 2=second.resp 'APPLY GROUP $1 $2'`.
 See the server's [APPLY reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/apply.md) for accepted messages, feature requirements and resume rules.
@@ -309,7 +318,7 @@ See the server's [APPLY reference](https://github.com/chunkdb/chunkdb/blob/main/
 
 - **resync:** rebuild state using [Resume a consumer](https://github.com/chunkdb/chunkdb/blob/main/docs/FEED_RESUME.md).
 - **SLOT_LOST:** rebuild consumer state and replace the slot.
-- **Connection lost:** the CLI reconnects from the last completely printed position, with up to five consecutive reconnect attempts; `--no-reconnect` stops on the first loss.
+- **Connection lost:** the CLI makes up to five consecutive [reconnection attempts](CONNECTION.md#watch-reconnection). Use `--no-reconnect` to stop on the first loss.
 - **Blocked output:** cancellation sends `UNWATCH`, but exit waits for the output write to return.
 
 A crash can repeat printed changes whose acknowledgements are not durable yet.

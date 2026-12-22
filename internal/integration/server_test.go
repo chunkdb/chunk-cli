@@ -132,6 +132,9 @@ func startServerConfigured(t *testing.T, tls, users bool, workers int, extraArgs
 	} else {
 		s.uri = s.uriFor("", "")
 	}
+	if code, _, errOut := s.cli(t, "", "--timeout", "5s", "hello"); code != 0 {
+		t.Fatalf("server did not answer HELLO: %s\n%s", errOut, output.String())
+	}
 	return s
 }
 

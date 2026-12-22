@@ -190,6 +190,16 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 			return bad("replication")
 		}
 		info.Replication = &ReplicationInfo{Role: string(role.Bulk), ReadOnly: readOnly.Bool}
+		if group, found := replication.Lookup("group"); found {
+			if err := validateReplyFields("HELLO replication", replication, replyField{"group", KindMap, false}); err != nil {
+				return err
+			}
+			parsed, err := parseGroupIdentity("HELLO replication.group", group)
+			if err != nil {
+				return err
+			}
+			info.Replication.Group = &parsed
+		}
 	}
 	return nil
 }

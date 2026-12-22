@@ -34,7 +34,9 @@ PONG
 ```
 
 `--user` overrides the URI's user.
-Password precedence is `--password-file`, URI password, `CHUNKDB_PASSWORD`, then a terminal prompt without echo.
+The CLI tries `--password-file` first. It uses the URI password only if the URI user matches the selected user, then tries `CHUNKDB_PASSWORD`.
+With no password supplied, the CLI prompts without echo on Linux, macOS, DragonFly BSD, FreeBSD, NetBSD, OpenBSD and native Windows consoles.
+For redirected input or a Windows terminal without console access, use `--password-file` or `CHUNKDB_PASSWORD`.
 A URI path such as `/world` selects the table for `watch` when it names none.
 URI credentials use percent escapes for `:`, `@`, `/` and `%`.
 An error about a URI that does not parse shows it with the password replaced by `xxxxx`.
@@ -75,6 +77,18 @@ The server applies `client_name` and `statement_timeout_ms`. It applies `default
 `features` lists supported protocol capabilities. For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
 Set `--hello-option block_value_lookup=true` to require explicit scan permission for large rectangular GET BLOCKS WHERE without a usable index. See [Find blocks by value](COMMANDS.md#find-blocks-by-value) and the server's [HELLO capabilities](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/hello-features.md).
 
+## Managed replication
+
+On a managed server, `chunk-cli --json hello` can report `replication.role` as `unknown`. Check `replication.group` for bootstrap state, write and election fences, and the member identity when available.
+Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one endpoint with MONITOR or ADMIN on `*`.
+
+- `standalone` reports only the state.
+- `bootstrap_required` includes the fences and an empty voter list.
+- `bootstrapped` includes the fences, group and member IDs, genesis and roster digests, and the voters. The committed term and index appear together when log fetch is available. Large integers print as exact decimal strings in JSON.
+
+For peer diagnostics, open a dedicated single-address shell with verified TLS and `--channel-binding require`. A successful `REPLICATION HELLO` reserves that connection for peer traffic until it closes. Use `REPLICATION FETCH` there only when the reply advertises `log_fetch`.
+The CLI sends these two statements as raw CQL. Follow the [peer protocol](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md) to verify identity and log continuity.
+
 ## Several addresses for one table
 
 Put comma-separated addresses in the URI authority, or append addresses with repeated `--endpoint <host[:port]>` flags.
@@ -91,7 +105,8 @@ For several addresses, a table watch routes by its named table. When omitted, th
 Other commands use `--table`, then the URI path, then the table named by a data statement, DESCRIBE, CREATE INDEX or DROP INDEX.
 The shell requires an explicit routing table. A transaction file can infer it from its statements. Data statements on a routed connection must name the same table.
 Use a single address for transactions spanning several tables.
-Routed connections reject node-local commands, including from the shell. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
+Read and write at one direct address for `IF VERSION`. A different primary can report the same number for another table epoch. The CLI rejects routed version guards, including parameterized ones.
+Routed connections reject node-local commands, including from the shell. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW REPLICATION GROUP, REPLICATION HELLO, REPLICATION FETCH, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
 A single-address URI keeps its direct connection behavior.
 
 For each address the CLI logs in with HELLO 3 and checks the advertised `failover` capability and replication metadata.
@@ -152,11 +167,12 @@ See [Commands](COMMANDS.md) for all options.
 With several addresses it rediscovers the table's primary on each attach, including after a terminal `INTERNAL reason=watch_feed_failed` reply.
 A slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address or table epoch. If discovery finds the same primary, the watch exits with the original error.
 For ordinary and manual slot watches, it resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
-Until an event is printed, it keeps the requested `--after` position or, with no `--after`, the initial table watch start position.
-Table watches with `--area-input` resume with the last confirmed replacement areas.
+Until then, it keeps the requested `--after`. Without that option, an ordinary watch retains its initial start, while a slot watch reopens from the server's saved position so it can still receive a pending resync.
+The CLI stops if a manual slot has moved ahead of your checkpoint in the same epoch, if another consumer advanced it or its epoch or partition count changed before the first event, or if a disconnect leaves a gap at an area replacement. Rebuild your copy before resuming.
+Projected watches and checks of multiple partition positions can briefly need a second connection to the same endpoint. See [Feed](FEED.md).
 Channel filters carry over to the next attachment.
 Replication watches resume after the last fully printed commit, schema, collection, compaction or progress event. They stop on `resync` so you can rebuild from a new copy.
-Catalog watches resume from the requested `--after` position or the last printed catalog event or progress. If the catalog snapshot is still pending, reconnecting requests the full catalog again.
+Catalog watches print `resync` and request a fresh snapshot on every automatic reconnect because the login's permissions may have changed.
 Slot group members rejoin using the server's saved partition positions and receive a new assignment. See [Join a slot group](FEED.md#join-a-slot-group).
 An incomplete frame or failed output write never advances the position.
 Each successful attachment prints another `start` event.
@@ -166,7 +182,7 @@ Printing a new frontier resets this limit.
 `watch <table> --no-reconnect` stops after the first loss.
 Discovery and schema lookup preserve `--takeover`. Once the first WATCH is handed to the connection, further attempts omit `TAKEOVER`.
 `SLOT_BUSY` and `SLOT_LOST` end the watch with the server's error.
-Other server refusals, including a missing slot, stop the watch. Malformed frames and output errors also stop it.
+Refused area replacements and admission limits on ACKs are reported on stderr while the stream continues. A missing slot, malformed frame or output error stops the watch.
 Ctrl-C interrupts reconnection waits and closes an active watch with its final ACK and UNWATCH.
 
 An ordinary watch can resume only while the server retains its position.

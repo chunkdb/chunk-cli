@@ -221,6 +221,26 @@ func TestLostReplyIsAnUnknownOutcome(t *testing.T) {
 	}
 }
 
+func TestLostReplyAfterRefusedCommit(t *testing.T) {
+	for _, tc := range []struct{ statement, refusal string }{
+		{"COMMIT typo", "SYNTAX reason=syntax"},
+		{"COMMIT", "RATE_LIMITED reason=statements_per_sec"},
+		{"ROLLBACK", "BUSY reason=user_admission_memory"},
+	} {
+		client := lostReplyClient(t, "+OK\r\n", "-ERR "+tc.refusal+" refused\r\n")
+		if _, err := client.Do("BEGIN"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Do(tc.statement); err == nil || !client.InTransaction() {
+			t.Fatalf("%s lost the transaction: %v", tc.refusal, err)
+		}
+		var unknown *OutcomeUnknownError
+		if _, err := client.Do("SET BLOCK 0 0 IN world v = 1"); !errors.Is(err, io.EOF) || errors.As(err, &unknown) {
+			t.Fatalf("lost staged write after %s: %v", tc.refusal, err)
+		}
+	}
+}
+
 func TestReplyLinesAreCapped(t *testing.T) {
 	long := "+" + strings.Repeat("a", maxReplyLineBytes) + "\r\n"
 	if _, err := readReply(bufio.NewReader(strings.NewReader(long))); err == nil || !strings.Contains(err.Error(), "reply line exceeds 1048576 bytes") {
