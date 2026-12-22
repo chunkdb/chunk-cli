@@ -9,6 +9,23 @@ permissions:
   contents: read
 
 jobs:
+  windows-client:
+    name: Windows client
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build CLI
+        run: go build ./cmd/chunk-cli
+      - name: Check credentials, terminal input and backup file replacement
+        run: go test -count=1 ./internal/connect ./internal/output ./internal/backup
+      - name: Check TLS connections and login
+        run: go test -count=1 -run '^Test(DialChunks|DialTLSMismatchAdvice|Login)$' ./internal/chunkclient
+
   build-test:
     name: Build and Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

@@ -6,13 +6,20 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/cql"
 )
 
+const (
+	versionGuard = "IF VERSION"
+	showGroup    = "SHOW REPLICATION GROUP"
+)
+
 // routingPrefix recognizes a table or node-local command from the statement
-// prefix. It returns slices of the input and stops at the table name, before
-// any assignments, filters or other values.
+// prefix. Writes also need a check for an epoch-specific version guard.
 func routingPrefix(statement string) (table, local string) {
 	verb, rest := cql.Word(statement)
 	second, tail := cql.Word(rest)
 	equal := strings.EqualFold
+	if (equal(verb, "SET") || equal(verb, "DELETE")) && cql.HasVersionGuard(tail) {
+		return "", versionGuard
+	}
 	var clause string
 	switch {
 	case equal(verb, "SET") && (equal(second, "BLOCK") || equal(second, "CHUNK")):
@@ -46,12 +53,14 @@ func routingPrefix(statement string) (table, local string) {
 	case equal(verb, "COMPACT") && equal(second, "TOMBSTONES"):
 		table, _ = cql.Word(tail)
 		return table, ""
-	case equal(verb, "HELLO"), equal(verb, "REPLICATION"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"),
+	case equal(verb, "HELLO"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"), equal(verb, "REPLICATION"),
 		equal(verb, "PROMOTE"), equal(verb, "RELOAD"), equal(verb, "FLUSH"),
 		equal(verb, "BACKUP"), equal(verb, "RESTORE"), equal(verb, "RECOVER"):
 		return "", verb
 	case equal(verb, "SHOW") && equal(second, "APPLIED"):
 		return "", "SHOW APPLIED CATALOG"
+	case equal(verb, "SHOW") && equal(second, "REPLICATION"):
+		return "", showGroup
 	case equal(verb, "SHOW") && (equal(second, "CONNECTIONS") || equal(second, "STATUS") || equal(second, "METRICS")):
 		return "", "SHOW " + second
 	case equal(verb, "WATCH") && equal(second, "CATALOG"):

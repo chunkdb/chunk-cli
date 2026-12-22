@@ -34,7 +34,9 @@ PONG
 ```
 
 `--user` overrides the URI's user.
-Password precedence is `--password-file`, URI password, `CHUNKDB_PASSWORD`, then a terminal prompt without echo.
+The CLI tries `--password-file` first. It uses the URI password only if the URI user matches the selected user, then tries `CHUNKDB_PASSWORD`.
+With no password supplied, the CLI prompts without echo on Linux, macOS, DragonFly BSD, FreeBSD, NetBSD, OpenBSD and native Windows consoles.
+For redirected input or a Windows terminal without console access, use `--password-file` or `CHUNKDB_PASSWORD`.
 A URI path such as `/world` selects the table for `watch` when it names none.
 URI credentials use percent escapes for `:`, `@`, `/` and `%`.
 An error about a URI that does not parse shows it with the password replaced by `xxxxx`.
@@ -59,7 +61,7 @@ The default network timeout is `5s`.
 Use `--timeout 10s` to change it.
 The CLI timeout for an ordinary request covers the exchange. The server separately enforces deadlines for incoming parameter frames and for progress while sending replies.
 An incomplete parameter frame can return `PROTOCOL reason=protocol` before closure. A stalled reply closes the connection.
-One-shot statements and interactive shell statements are not retried.
+One-shot statements and interactive shell statements are not retried, except for [leadership refusals with `--managed`](#refused-and-uncertain-writes).
 [Transaction files](TRANSACTIONS.md#transaction-files) retry known retryable errors unless `--no-retry` is set.
 
 ## Session options
@@ -90,19 +92,42 @@ chunk-cli --uri "$GROUP_URI" --managed watch world
 
 The result includes the `SHOW REPLICATION GROUP` roster, write and election fences, and the reported `term`, `leader_id` and `leader_endpoint` when available.
 In `voters`, `incoming_voters` and `learners`, `role` is the member's own report for that term or `unknown` if unavailable.
-Use `chunk-cli --uri 'chunks://admin@a.example/' 'SHOW REPLICATION GROUP'` for one server's own view.
 
 `--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
 The CLI checks the group ID, genesis and roster digest across logins. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
 If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. Ctrl-C interrupts these waits.
+An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`.
+`IF VERSION` works with `--managed` because members of a group share table epochs and versions.
 
 On servers that accept membership changes, an administrator can add a provisioned learner with `chunk-cli --uri "$GROUP_URI" --managed "ALTER REPLICATION GROUP ADD MEMBER 'd'"`. A committed change prints `OK`.
-The server can still reject application writes with `INVALID_ARGUMENT reason=replication_fenced`. The CLI reports this refusal without retrying.
 
-Outside a transaction, `INVALID_ARGUMENT` with `reason=not_leader`, `stale_term` or `no_quorum` triggers a fresh login and a retry of the refused statement with the same parameters. The same five waits bound rediscovery and resubmission together.
-The CLI never resends a write after losing the reply or receiving `OUTCOME_UNKNOWN`. A one-shot command with an unknown outcome exits 5. Check the committed roster after an uncertain membership change.
-The shell reconnects after transport loss. If a transaction was interrupted, enter `ROLLBACK` at `chunk!>` before running another statement. A transaction file exits on a leadership refusal.
+### Refused and uncertain writes
+
+With `--managed`, the CLI treats these replies differently:
+
+| Reply | What the CLI does |
+|---|---|
+| `INVALID_ARGUMENT` with `reason=not_leader`, `stale_term` or `no_quorum` | The statement was not applied. The CLI finds the serving leader and sends it once more with the same parameters. A second refusal is reported. |
+| `INVALID_ARGUMENT reason=replication_fenced` | The group does not accept this statement. The CLI reports it without retrying. |
+| `OUTCOME_UNKNOWN`, or a connection lost before the reply | The write may have applied or may still apply. The CLI never sends it again. A one-shot command exits 5. |
+
+After an unknown outcome, read the affected data from the serving leader before deciding whether to write again. Check the committed roster after an uncertain membership change. The [managed write example](../examples/managed-write.sh) handles these exit codes.
+
+A transaction file refused for leadership runs once more from `BEGIN` on the new leader, unless `--no-retry` is set.
+In the shell, a refusal inside a transaction or a lost connection reconnects without resending. Enter `ROLLBACK` at `chunk!>` before running another statement.
 See [Watch reconnection](#watch-reconnection) for stream positions and `--no-reconnect`.
+
+### One member's view
+
+`chunk-cli --json hello` at one address can report `replication.role` as `unknown` on a managed server. Check `replication.group` for bootstrap state, write and election fences, and the member identity and election role when available.
+Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or ADMIN on `*`.
+
+- `standalone` reports only the state.
+- `bootstrap_required` includes the fences and an empty voter list.
+- `bootstrapped` includes the fences, group and member IDs, genesis and roster digests, and the voters. The committed term and index appear together when log fetch or election state is available. Members with learners or election state also list `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
+
+For peer diagnostics, open a dedicated single-address shell with verified TLS and `--channel-binding require`. A successful `REPLICATION HELLO` reserves that connection for peer traffic until it closes. Use `REPLICATION FETCH` there only when the reply advertises `log_fetch`.
+The CLI sends these two statements as raw CQL. Follow the [peer protocol](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md) to verify identity and log continuity.
 
 ## Several addresses for one table
 
@@ -120,7 +145,8 @@ Without `--managed`, a table watch with several addresses routes by its named ta
 Other commands use `--table`, then the URI path, then the table named by a data statement, DESCRIBE, CREATE INDEX or DROP INDEX.
 The shell requires an explicit routing table. A transaction file can infer it from its statements. Data statements on a routed connection must name the same table.
 Use a single address for transactions spanning several tables.
-Routed connections reject node-local commands, including from the shell. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
+Read and write at one direct address for `IF VERSION`. A different primary can report the same number for another table epoch. Without `--managed`, the CLI rejects routed version guards, including parameterized ones.
+Routed connections reject node-local commands, including from the shell. With `--managed`, `SHOW REPLICATION GROUP` and WATCH CATALOG are also available. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW REPLICATION GROUP, REPLICATION HELLO, REPLICATION FETCH, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
 A single-address URI keeps its direct connection behavior.
 
 For each address the CLI logs in with HELLO 3 and checks the advertised `failover` capability and replication metadata.
@@ -158,6 +184,7 @@ The reply gives `table`, the durable new `epoch`, the previous `parent_epoch` an
 - **Connection refused:** check the URI, host, port and server availability.
 - **TLS error:** check the URI scheme and certificate settings.
 - **Connection closed or reset before the reply:** use `chunks://` for a TLS server.
+- **INVALID_ARGUMENT reason=not_leader:** the address is a member of a managed group that does not lead it. Add `--managed` to write through the leader.
 - **AUTH_REQUIRED:** supply a user and password.
 - **AUTH_FAILED:** check the user and the password from `--password-file`, the URI or `CHUNKDB_PASSWORD`. On the last failed login attempt, `reason=auth_failure_limit` closes the connection and `login_reason` identifies the underlying failure.
 
@@ -182,11 +209,12 @@ With `--managed`, table, replication and catalog watches rediscover the leader o
 Table routing rediscovers the table's primary on each attach. Both modes reconnect after a terminal `INTERNAL reason=watch_feed_failed` reply.
 A slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address, table epoch, group member or election term. If discovery finds the same primary, the watch exits with the original error.
 For ordinary and manual slot watches, it resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
-Until an event is printed, it keeps the requested `--after` position or, with no `--after`, the initial table watch start position.
-Table watches with `--area-input` resume with the last confirmed replacement areas.
+Until then, it keeps the requested `--after`. Without that option, an ordinary watch retains its initial start, while a slot watch reopens from the server's saved position so it can still receive a pending resync.
+The CLI stops if a manual slot has moved ahead of your checkpoint in the same epoch, if another consumer advanced it or its epoch or partition count changed before the first event, or if a disconnect leaves a gap at an area replacement. Rebuild your copy before resuming.
+Projected watches and checks of multiple partition positions can briefly need a second connection to the same endpoint. See [Feed](FEED.md).
 Channel filters carry over to the next attachment.
 Replication watches resume after the last fully printed commit, schema, collection, compaction or progress event. They stop on `resync` so you can rebuild from a new copy.
-Catalog watches resume from the requested `--after` position or the last printed catalog event or progress. If the catalog snapshot is still pending, reconnecting requests the full catalog again.
+Catalog watches print `resync` and request a fresh snapshot on every automatic reconnect because the login's permissions may have changed.
 Slot group members rejoin using the server's saved partition positions and receive a new assignment. See [Join a slot group](FEED.md#join-a-slot-group).
 An incomplete frame or failed output write never advances the position.
 Each successful attachment prints another `start` event.
@@ -196,7 +224,7 @@ Printing a new frontier resets this limit.
 `watch <table> --no-reconnect` stops after the first loss.
 Discovery and schema lookup preserve `--takeover`. Once the first WATCH is handed to the connection, further attempts omit `TAKEOVER`.
 `SLOT_BUSY` and `SLOT_LOST` end the watch with the server's error.
-Other server refusals, including a missing slot, stop the watch. Malformed frames and output errors also stop it.
+Refused area replacements and admission limits on ACKs are reported on stderr while the stream continues. A missing slot, malformed frame or output error stops the watch.
 Ctrl-C interrupts reconnection waits and closes an active watch with its final ACK and UNWATCH.
 
 An ordinary watch can resume only while the server retains its position.

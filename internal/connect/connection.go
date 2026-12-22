@@ -120,6 +120,11 @@ func (t Target) Routed() bool { return t.group != nil || len(t.endpoints) > 1 }
 
 func (t Target) CheckStatement(statement string) error {
 	table, local := routingPrefix(statement)
+	// Members of one verified group share epochs and versions, and any of
+	// them can report the group.
+	if t.group != nil && (local == versionGuard || local == showGroup) {
+		return nil
+	}
 	if local != "" {
 		return directEndpointRequired(local)
 	}
@@ -151,9 +156,9 @@ type PrimaryLocation struct {
 	group    chunkclient.GroupIdentity
 }
 
-// DialRelated opens a second socket for CANCEL or a watch schema lookup.
-// Process-local IDs and schema reads must stay with the original server.
-func (t Target) DialRelated(ctx context.Context, location PrimaryLocation, login chunkclient.Login) (*chunkclient.Client, error) {
+// DialMember opens a second socket to the member that serves location,
+// for CANCEL. The member can lose leadership while a statement still waits.
+func (t Target) DialMember(ctx context.Context, location PrimaryLocation, login chunkclient.Login) (*chunkclient.Client, error) {
 	client, err := Dial(ctx, t.opts, location.URI, login)
 	if err != nil || t.group == nil {
 		return client, err
@@ -164,7 +169,17 @@ func (t Target) DialRelated(ctx context.Context, location PrimaryLocation, login
 		_ = client.Close()
 		return nil, errors.New("replication member changed during reconnect")
 	}
-	if !info.Replication.Group.Serving() || info.Replication.Group.Term != location.Term {
+	return client, nil
+}
+
+// DialRelated opens a second socket for a watch schema lookup, which must
+// read from the leader that serves the stream.
+func (t Target) DialRelated(ctx context.Context, location PrimaryLocation, login chunkclient.Login) (*chunkclient.Client, error) {
+	client, err := t.DialMember(ctx, location, login)
+	if err != nil || t.group == nil {
+		return client, err
+	}
+	if group := client.Info().Replication.Group; !group.Serving() || group.Term != location.Term {
 		_ = client.Close()
 		return nil, &DiscoveryError{"replication leadership changed during reconnect"}
 	}
@@ -319,10 +334,13 @@ func (t Target) Rediscover(ctx context.Context, login chunkclient.Login) {
 	}
 }
 
+// NeedsRediscovery also covers a COMMIT refused for leadership, which leaves
+// the connection unusable. A failed discovery is not repeated.
 func (t Target) NeedsRediscovery(client *chunkclient.Client, err error) bool {
-	return t.Routed() && (TransportFailure(client.Broken()) ||
+	broken := client.Broken()
+	return t.Routed() && (TransportFailure(broken) ||
 		t.group == nil && HasServerReason(err, "INVALID_ARGUMENT", "follower") ||
-		client.Broken() == nil && t.NoteLeaderRefusal(err))
+		(broken == nil || IsLeaderRefusal(broken)) && t.NoteLeaderRefusal(err))
 }
 
 func HasServerReason(err error, code, reason string) bool {

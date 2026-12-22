@@ -28,7 +28,7 @@ Options:
   --table <name>            routing table for a multi-address connection
   --user <name>             the user to log in as (preferred over the URI's)
   --password-file <file>    the login password, from the file's first line
-                            (also CHUNKDB_PASSWORD; asked for on a terminal)
+                            (also CHUNKDB_PASSWORD or a supported terminal prompt)
   --timeout <duration>      (default 5s)
   --no-retry                run a transaction file once
   --tls-insecure
@@ -76,7 +76,7 @@ Examples:
   chunk-cli "GET BLOCK 10 4 FROM world"
   chunk-cli --blocks "GET CHUNK 0 0 FROM world"
   chunk-cli --out chunk.bin "GET CHUNK 0 0 FROM world"
-  chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1'
+  chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1 IF ABSENT'
   chunk-cli --uri chunks://admin@db.example:4242/ shell
   chunk-cli --uri chunks://admin@a.example,b.example/ group
   chunk-cli --uri chunks://admin@a.example,b.example/ --managed shell

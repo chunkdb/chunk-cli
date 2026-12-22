@@ -100,6 +100,7 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 	if noRetry {
 		limit = 0
 	}
+	var refusal error
 	for attempt := 0; ; attempt++ {
 		var output bytes.Buffer
 		client, _, err := target.Open(ctx, login)
@@ -119,6 +120,15 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 			})
 			// Closing discards any open transaction before the next attempt.
 			_ = client.Close()
+			// A leadership refusal leaves the whole transaction unapplied, so
+			// it can run once more on the leader. The next Open finds it.
+			if refusal == nil && attempt < limit && target.NoteLeaderRefusal(err) {
+				refusal = err
+				if err := connect.RetryPause(ctx, attempt); err != nil {
+					return err
+				}
+				continue
+			}
 			if target.NeedsRediscovery(client, err) {
 				target.Rediscover(ctx, login)
 				return err
@@ -137,6 +147,9 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 				return err
 			}
 			continue
+		}
+		if refusal != nil && unavailable != nil {
+			return fmt.Errorf("leader discovery failed (%v): %w", unavailable, refusal)
 		}
 		// A reread error repeats on the same statements, and a lost
 		// connection may have committed: neither is run again.

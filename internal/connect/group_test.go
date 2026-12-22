@@ -155,18 +155,121 @@ func TestManagedWriteFollowsLeader(t *testing.T) {
 	}
 }
 
-func TestManagedWriteRetryLimit(t *testing.T) {
-	sessions := make([][]testwire.Exchange, connect.MaxRetries+1)
-	for i := range sessions {
-		sessions[i] = []testwire.Exchange{
-			testwire.GroupHello("a", "leader", "a", 1),
-			{Command: testwire.FirstWrite, Reply: "-ERR INVALID_ARGUMENT reason=no_quorum refused\r\n"}, {},
+func TestManagedWriteResendsRefusalOnce(t *testing.T) {
+	hello := testwire.GroupHello("a", "leader", "a", 1)
+	for _, refusal := range []string{
+		"reason=no_quorum",
+		"reason=not_leader leader_id= leader_endpoint=",
+		"reason=not_leader leader_id=b leader_endpoint=chunks://b.example:4242/",
+	} {
+		refused := []testwire.Exchange{hello, {Command: testwire.FirstWrite, Reply: "-ERR INVALID_ARGUMENT " + refusal + " refused\r\n"}, {}}
+		// The last session only checks the topology before the command exits.
+		uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{refused, refused, {hello, {}}})
+		var out, stderr bytes.Buffer
+		code := cli.Run([]string{"--managed", "--uri", uri, testwire.FirstWrite}, nil, &out, &stderr)
+		if code != 1 || out.Len() != 0 || strings.Count(stderr.String(), strings.Fields(refusal)[0]) != 1 {
+			t.Fatal(code, out.String(), stderr.String())
 		}
+		testwire.Wait(t, done)
 	}
-	uri, done := testwire.ServeExchanges(t, sessions)
+}
+
+func TestManagedVersionGuardAndGroupStatus(t *testing.T) {
+	const guarded = testwire.FirstWrite + " IF VERSION 6"
+	hello := testwire.GroupHello
+	status := testwire.Map(append(testwire.GroupFields("a", "leader", "a", 2), "voters",
+		"*1\r\n"+testwire.Map("member_id", testwire.Bulk("a"), "endpoint", testwire.Bulk("chunks://a.example:4242/"), "peer_user", testwire.Bulk("peer_a")))...)
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
+		{hello("a", "leader", "a", 1), {Command: guarded, Reply: "-ERR INVALID_ARGUMENT reason=stale_term refused\r\n"}, {}},
+		{hello("a", "leader", "a", 2), {Command: guarded, Reply: ":7\r\n"}, {Command: "SHOW REPLICATION GROUP", Reply: status}, {}},
+	})
 	var out, stderr bytes.Buffer
-	code := cli.Run([]string{"--managed", "--uri", uri, testwire.FirstWrite}, nil, &out, &stderr)
-	if code != 1 || out.Len() != 0 || strings.Count(stderr.String(), "reason=no_quorum") != 1 {
+	code := cli.Run([]string{"--managed", "--uri", uri, "shell"}, strings.NewReader(guarded+"\nSHOW REPLICATION GROUP\nquit\n"), &out, &stderr)
+	if code != 0 || !strings.HasPrefix(out.String(), "chunk> 7\n") || !strings.Contains(out.String(), "role = leader") || stderr.Len() != 0 {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	testwire.Wait(t, done)
+}
+
+func TestManagedCancelReachesFormerLeader(t *testing.T) {
+	hello := testwire.GroupHello
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
+		{hello("a", "leader", "a", 1), {}},
+		{hello("a", "follower", "b", 2), {}},
+		{hello("a", "follower", "b", 2), {}},
+		{hello("b", "leader", "b", 2), {}},
+	})
+	target, err := connect.NewTarget(connect.Options{URI: uri, Managed: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, location, err := target.Open(t.Context(), chunkclient.Login{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	canceller, err := target.DialMember(t.Context(), location, chunkclient.Login{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceller.Close()
+	var discovery *connect.DiscoveryError
+	if _, err := target.DialRelated(t.Context(), location, chunkclient.Login{}); !errors.As(err, &discovery) {
+		t.Fatal(err)
+	}
+	if _, err := target.DialMember(t.Context(), location, chunkclient.Login{}); err == nil || !strings.Contains(err.Error(), "member changed") {
+		t.Fatal(err)
+	}
+	testwire.Wait(t, done)
+}
+
+func TestManagedTransactionFile(t *testing.T) {
+	const refusal = "-ERR INVALID_ARGUMENT reason=not_leader leader_id=b leader_endpoint=chunks://b.example:4242/ refused\r\n"
+	const unknown = "-ERR OUTCOME_UNKNOWN stage=replication_quorum reason=quorum_timeout uncertain\r\n"
+	hello := testwire.GroupHello("a", "leader", "a", 1)
+	begin, write := testwire.Exchange{Command: "BEGIN", Reply: "+OK\r\n"}, testwire.Exchange{Command: testwire.FirstWrite, Reply: "_\r\n"}
+	commit := func(reply string) []testwire.Exchange {
+		return []testwire.Exchange{hello, begin, write, {Command: "COMMIT", Reply: reply}, {}}
+	}
+	early := []testwire.Exchange{hello, begin, {Command: testwire.FirstWrite, Reply: refusal}, {}}
+	probe := []testwire.Exchange{hello, {}}
+	for _, tc := range []struct {
+		name     string
+		flags    []string
+		sessions [][]testwire.Exchange
+		code     int
+		want     string
+	}{
+		{"write refused", nil, [][]testwire.Exchange{early, commit(":7\r\n")}, 0, ""},
+		{"commit refused", nil, [][]testwire.Exchange{commit(refusal), commit(":7\r\n")}, 0, ""},
+		{"refused twice", nil, [][]testwire.Exchange{commit(refusal), early, probe}, 1, "not_leader"},
+		{"no retry", []string{"--no-retry"}, [][]testwire.Exchange{early, probe}, 1, "not_leader"},
+		{"unknown", nil, [][]testwire.Exchange{commit(unknown)}, 5, "quorum_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uri, done := testwire.ServeExchanges(t, tc.sessions)
+			var out, stderr bytes.Buffer
+			args := append(append([]string{"--managed", "--uri", uri}, tc.flags...), "transaction", "-")
+			code := cli.Run(args, strings.NewReader(testwire.FirstWrite+"\n"), &out, &stderr)
+			if code != tc.code || !strings.Contains(stderr.String(), tc.want) ||
+				code == 0 && (out.String() != "OK\n(applies at COMMIT)\n7\n" || stderr.Len() != 0) || code != 0 && out.Len() != 0 {
+				t.Fatal(code, out.String(), stderr.String())
+			}
+			testwire.Wait(t, done)
+		})
+	}
+}
+
+func TestManagedShellSurvivesRefusedCommit(t *testing.T) {
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
+		{testwire.GroupHello("a", "leader", "a", 1), {Command: "BEGIN", Reply: "+OK\r\n"}, {Command: testwire.FirstWrite, Reply: "_\r\n"},
+			{Command: "COMMIT", Reply: "-ERR INVALID_ARGUMENT reason=stale_term refused\r\n"}, {}},
+		{testwire.GroupHello("a", "leader", "a", 2), {Command: "PING", Reply: "+PONG\r\n"}, {}},
+	})
+	var out, stderr bytes.Buffer
+	input := "BEGIN\n" + testwire.FirstWrite + "\nCOMMIT\nROLLBACK\nPING\nquit\n"
+	code := cli.Run([]string{"--managed", "--uri", uri, "shell"}, strings.NewReader(input), &out, &stderr)
+	if code != 0 || strings.Count(stderr.String(), "stale_term") != 1 || !strings.HasSuffix(out.String(), "chunk!> OK\nchunk> PONG\nchunk> ") {
 		t.Fatal(code, out.String(), stderr.String())
 	}
 	testwire.Wait(t, done)
@@ -241,6 +344,8 @@ func TestManagedWriteDoesNotReplay(t *testing.T) {
 		code        int
 	}{
 		{"-ERR OUTCOME_UNKNOWN stage=replication_membership uncertain\r\n", "unknown_outcome", 5},
+		{"-ERR OUTCOME_UNKNOWN stage=replication_quorum reason=quorum_timeout uncertain\r\n", "quorum_timeout", 5},
+		{"-ERR OUTCOME_UNKNOWN stage=replication_quorum reason=not_leader uncertain\r\n", "unknown_outcome", 5},
 		{"-ERR INVALID_ARGUMENT reason=replication_fenced disabled\r\n", "replication_fenced", 1},
 		{"-ERR INVALID_ARGUMENT reason=not_leader applied=true applied\r\n", "not_leader", 1},
 		{"-ERR INVALID_ARGUMENT reason=membership_pending pending\r\n", "membership_pending", 1},

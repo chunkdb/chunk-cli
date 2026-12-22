@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,6 @@ func TestRunLocalCommands(t *testing.T) {
 		code       int
 		out, error string
 	}{
-		{[]string{"version"}, 0, version + "\n", ""},
 		{[]string{"help"}, 0, "Usage:", ""},
 		{[]string{"--help"}, 0, "Usage:", ""},
 		{nil, 1, "", "Usage:"},
@@ -30,6 +30,24 @@ func TestRunLocalCommands(t *testing.T) {
 		if code != tc.code || !strings.Contains(stdout.String(), tc.out) || !strings.Contains(stderr.String(), tc.error) ||
 			strings.Contains(stdout.String()+stderr.String(), "s3cret") {
 			t.Errorf("%v: got %d, %q, %q", tc.args, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestVersionAndHelpMatchModule(t *testing.T) {
+	mod, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, major, ok := strings.Cut(strings.Fields(string(mod))[1], "/v")
+	var out, help, failure bytes.Buffer
+	if !ok || Run([]string{"version"}, nil, &out, &failure) != 0 || Run([]string{"help"}, nil, &help, &failure) != 0 ||
+		!strings.HasPrefix(out.String(), major+".") || !strings.HasPrefix(help.String(), "chunk-cli "+out.String()) {
+		t.Fatal(out.String(), help.String(), failure.String())
+	}
+	for tag, want := range map[string]string{"v2.3.4": "2.3.4", "v2.1.0-rc.1": "2.1.0-rc.1", "(devel)": "2.0.0-dev", "": "2.0.0-dev"} {
+		if got := moduleVersion(tag); got != want {
+			t.Errorf("build %q: got %q, want %q", tag, got, want)
 		}
 	}
 }

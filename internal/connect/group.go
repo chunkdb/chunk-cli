@@ -201,7 +201,7 @@ func (t Target) InspectGroup(ctx context.Context, login chunkclient.Login) (chun
 	if group.GroupIdentity != t.group.identity || group.MemberID != location.MemberID || group.Term < location.Term {
 		return chunkclient.Value{}, errors.New("SHOW REPLICATION GROUP disagrees with HELLO")
 	}
-	observed[group.MemberID] = group
+	observed[group.MemberID] = group.ReplicationGroup
 	for _, key := range []string{"voters", "incoming_voters", "learners"} {
 		list, _ := reply.Lookup(key)
 		for i, item := range list.Items {

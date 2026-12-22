@@ -140,7 +140,7 @@ const epochB = "fedcba9876543210fedcba9876543210"
 
 const epochC = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-type epochWatchFrames struct{ statement, events string }
+type epochWatchFrames struct{ statement, events, verification string }
 
 // The initial description and WATCH attach are explicitly gated. Each
 // metadata request uses the real CLI constructor and RESP decoder.
@@ -190,7 +190,9 @@ func epochWatchFixture(t *testing.T, ctx context.Context, initial, fallback, sta
 				}
 				if line == "DESCRIBE world\r\n" {
 					body := initial
-					if count.Add(1) > 1 {
+					if n := count.Add(1); n == 2 && len(frames) != 0 && frames[0].verification != "" {
+						body = frames[0].verification
+					} else if n > 1 {
 						body = fallback
 					}
 					_, err := io.WriteString(conn, body)
@@ -615,6 +617,8 @@ func TestWatchProjectionEpochBinding(t *testing.T) {
 			want := map[string]any{"label": "chosen", "n": float64(7)}
 			var wantErr string
 			switch mode {
+			case "start-race":
+				wantErr = "WATCH: table epoch or schema changed while resolving COLUMNS, restart the watch"
 			case "resync":
 				startEpoch = testwire.Epoch
 				events = ">5\r\n" + testwire.Bulk("resync") + testwire.Bulk(epochB) + ":0\r\n_\r\n_\r\n"
@@ -647,6 +651,17 @@ func TestWatchProjectionEpochBinding(t *testing.T) {
 				want = map[string]any{"caption": "chosen", "n": float64(7)}
 			}
 			fallback := describe(eventEpoch, version, columns, count)
+			verification := initial
+			wantDescriptions := int32(3)
+			if mode == "start-race" {
+				verification, wantDescriptions = fallback, 2
+			} else if unprojected {
+				verification, wantDescriptions = "", 2
+			} else if startEpoch != testwire.Epoch {
+				// The table changed after the opening schema was verified.
+				startEpoch = testwire.Epoch
+				events = ">5\r\n" + testwire.Bulk("resync") + testwire.Bulk(epochB) + ":0\r\n_\r\n_\r\n" + events
+			}
 			args := []string{"world", "--columns", "label,n", "--json", "--no-reconnect"}
 			if unprojected {
 				args = []string{"world", "--json", "--no-reconnect"}
@@ -660,7 +675,7 @@ func TestWatchProjectionEpochBinding(t *testing.T) {
 				row = "*4\r\n:2\r\n:7\r\n" + testwire.Bulk("chosen") + ":11\r\n"
 			}
 			events += ">10\r\n" + testwire.Bulk("change") + testwire.Bulk(eventEpoch) + fmt.Sprintf(":1\r\n:123\r\n_\r\n:%d\r\n*1\r\n*4\r\n:0\r\n:1\r\n_\r\n", version) + row + "_\r\n_\r\n*1\r\n*4\r\n:0\r\n:1\r\n_\r\n*2\r\n" + testwire.Bulk("kept") + ":9\r\n"
-			uri, reached, release, done, described := epochWatchFixture(t, ctx, initial, fallback, startEpoch, eventEpoch, true, false, false, epochWatchFrames{watch.statement, events})
+			uri, reached, release, done, described := epochWatchFixture(t, ctx, initial, fallback, startEpoch, eventEpoch, true, false, false, epochWatchFrames{watch.statement, events, verification})
 			out := &testwire.SlotOutput{Writes: make(chan string, 8)}
 			result := make(chan error, 1)
 			go func() {
@@ -684,7 +699,7 @@ func TestWatchProjectionEpochBinding(t *testing.T) {
 					t.Fatal(ctx.Err())
 				}
 				testwire.Wait(t, done)
-				if described.Load() != 2 || strings.Contains(out.String(), `"type":"change"`) {
+				if described.Load() != wantDescriptions || strings.Contains(out.String(), `"type":"change"`) {
 					t.Fatalf("descriptions %d, output %s", described.Load(), out.String())
 				}
 				return
@@ -716,7 +731,7 @@ func TestWatchProjectionEpochBinding(t *testing.T) {
 				Blocks       []struct{ After map[string]any }
 				ChunkChanges []struct{ After map[string]any } `json:"chunk_changes"`
 			}](t, change)
-			if described.Load() != 2 || len(event.Blocks) != 1 || !reflect.DeepEqual(event.Blocks[0].After, want) || len(event.ChunkChanges) != 1 || !reflect.DeepEqual(event.ChunkChanges[0].After, map[string]any{"owner": "kept", "counter": float64(9)}) {
+			if described.Load() != wantDescriptions || len(event.Blocks) != 1 || !reflect.DeepEqual(event.Blocks[0].After, want) || len(event.ChunkChanges) != 1 || !reflect.DeepEqual(event.ChunkChanges[0].After, map[string]any{"owner": "kept", "counter": float64(9)}) {
 				t.Fatalf("descriptions %d, change %s", described.Load(), change)
 			}
 		})
@@ -786,6 +801,34 @@ func TestWatchRejectsMalformedEvents(t *testing.T) {
 	_, _, err := watchRow(testwire.ArrayValue(testwire.BulkValue("wrong")), []chunkclient.Column{{Name: "id", Type: chunkclient.ColumnType{Kind: chunkclient.ColumnUnsigned, Size: 8}}})
 	if err == nil {
 		t.Fatal("accepted wrong value type")
+	}
+}
+
+func TestWatchDrainedSchemaHistory(t *testing.T) {
+	schemas := map[watchSchemaKey][]chunkclient.Column{}
+	metadata := map[watchSchemaKey]watchSchemaMetadata{}
+	for i := 1; i <= 1000; i++ {
+		column := epochColumnValue([]string{"a", "b"}[i%2])
+		push := watchPush("schema", testwire.IntValue(fmt.Sprint(i)), testwire.ArrayValue(column))
+		if err := printWatchEvent(io.Discard, push, false, schemas, nil, metadata); err != nil {
+			t.Fatal(err)
+		}
+		if len(schemas) > watchSchemaLimit || len(metadata) != len(schemas) {
+			t.Fatalf("after %d versions: %d schemas, %d metadata", i, len(schemas), len(metadata))
+		}
+	}
+	for key := range schemas {
+		if _, found := metadata[key]; !found || key.version <= 1000-watchSchemaLimit {
+			t.Fatalf("unexpected layout %+v", key)
+		}
+	}
+	event := watchPush("change", testwire.IntValue("1"), chunkclient.Value{Kind: chunkclient.KindNull}, testwire.IntValue("1"), testwire.ArrayValue())
+	fetch := func(key watchSchemaKey) (*chunkclient.Schema, error) {
+		return &chunkclient.Schema{Epoch: key.epoch, Version: 1000}, nil
+	}
+	var out bytes.Buffer
+	if err := printWatchEvent(&out, event, false, schemas, fetch, metadata); err == nil || !strings.Contains(err.Error(), "need schema version 1,") || out.Len() != 0 {
+		t.Fatal(err, out.String())
 	}
 }
 

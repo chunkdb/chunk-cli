@@ -72,3 +72,56 @@ func TestInvalidWatchAreaControls(t *testing.T) {
 		t.Fatal("accepted area controls on a slot")
 	}
 }
+
+func TestWatchAreaDisconnectBeforeResync(t *testing.T) {
+	const first = "WATCH AREA 1 0 TO 1 0"
+	const second = "WATCH AREA 2 0 TO 2 0"
+	for _, twice := range []bool{false, true} {
+		session := []testwire.Exchange{
+			{Command: "WATCH world CHUNKS", Reply: "+OK " + testwire.Epoch + " 1\r\n" + testwire.Progress(2)},
+			{Command: first, Reply: testwire.Map("epoch", testwire.Bulk(testwire.Epoch), "revision", ":3\r\n")},
+		}
+		input := first + "\n"
+		if twice {
+			session = append(session, testwire.Exchange{Command: second, Reply: testwire.Map("epoch", testwire.Bulk(testwire.Epoch), "revision", ":4\r\n")})
+			input += second + "\n"
+		}
+		uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{{Command: "DESCRIBE world", Reply: testwire.LegacyDescribe()}}, session})
+		opts, err := parseWatchArgs([]string{"world", "--chunks", "--area-input"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err = Run(t.Context(), connect.Options{URI: uri, Timeout: time.Second}, opts, cliout.Console{In: strings.NewReader(input), Out: io.Discard}, &out)
+		testwire.Wait(t, done)
+		if err == nil || !strings.Contains(err.Error(), "rebuild") || strings.Count(out.String(), "area ") != len(session)-1 {
+			t.Fatal(err, out.String())
+		}
+	}
+}
+
+func TestWatchAreaAdmissionRefusalKeepsOldFilter(t *testing.T) {
+	const old = "WATCH world AREA 0 0 TO 0 0"
+	const first = "WATCH AREA 1 0 TO 1 0"
+	const second = "WATCH AREA 2 0 TO 2 0"
+	for _, refusal := range []string{"RATE_LIMITED reason=statements_per_sec", "BUSY reason=user_admission_memory"} {
+		uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
+			{{Command: "DESCRIBE world", Reply: testwire.LegacyDescribe()}},
+			{{Command: old, Reply: "+OK " + testwire.Epoch + " 1\r\n"},
+				{Command: first, Reply: "-ERR " + refusal + " refused\r\n" + testwire.SlotChange(2)},
+				{Command: second, Reply: testwire.Map("epoch", testwire.Bulk(testwire.Epoch), "revision", ":2\r\n") + testwire.Progress(3)}},
+		})
+		opts, err := parseWatchArgs([]string{"world", "--area", "0,0,0,0", "--area-input", "--no-reconnect"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, failure bytes.Buffer
+		err = Run(t.Context(), connect.Options{URI: uri, Timeout: time.Second}, opts,
+			cliout.Console{In: strings.NewReader(first + "\n" + second + "\n"), Out: &failure}, &out)
+		testwire.Wait(t, done)
+		if !errors.Is(err, io.EOF) || !strings.Contains(failure.String(), refusal) || !strings.Contains(out.String(), "change revision 2 ") ||
+			strings.Count(out.String(), "area ") != 1 || !strings.Contains(out.String(), "progress "+testwire.Epoch+":3") {
+			t.Fatal(err, out.String(), failure.String())
+		}
+	}
+}

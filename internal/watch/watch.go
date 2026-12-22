@@ -32,6 +32,20 @@ func renameWatchColumns(statement string, from []string, schema *chunkclient.Sch
 	return strings.Replace(statement, clause, " COLUMNS "+strings.Join(names, ", "), 1), names, nil
 }
 
+type watchSetup struct {
+	dial       func() (*chunkclient.Client, error)
+	lookup     func(*chunkclient.Client, bool) (*chunkclient.Schema, error)
+	schemas    map[watchSchemaKey][]chunkclient.Column
+	metadata   map[watchSchemaKey]watchSchemaMetadata
+	projection watchSchemaKey
+	claim      slotClaim
+}
+
+func (setup *watchSetup) rememberSchema(schema *chunkclient.Schema) {
+	setup.projection = watchSchemaKey{schema.Epoch, schema.Version}
+	cacheWatchSchema(setup.schemas, setup.metadata, setup.projection, schema.Columns, schemaMetadataOf(schema))
+}
+
 // Run owns the stream reader. Cancellation sends UNWATCH concurrently;
 // this reader drains every preceding push before consuming its acknowledgement.
 func Run(ctx context.Context, opts connect.Options, watch Options, term output.Console, stdout io.Writer) error {
@@ -47,11 +61,15 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	}
 	var projectedIDs []uint32
 	var projectionEpoch string
-	schemas := map[watchSchemaKey][]chunkclient.Column{}
-	lookup := func(describe *chunkclient.Client, rejoining bool) (*chunkclient.Schema, error) {
+	setup := watchSetup{
+		dial:     func() (*chunkclient.Client, error) { return target.DialRelated(ctx, primary, login) },
+		schemas:  map[watchSchemaKey][]chunkclient.Column{},
+		metadata: map[watchSchemaKey]watchSchemaMetadata{},
+	}
+	setup.lookup = func(describe *chunkclient.Client, rejoining bool) (*chunkclient.Schema, error) {
 		var err error
 		if describe == nil {
-			describe, err = target.DialRelated(ctx, primary, login)
+			describe, err = setup.dial()
 			if err != nil {
 				return nil, err
 			}
@@ -74,7 +92,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			// if a later description has renamed the requested columns.
 			var columns []chunkclient.Column
 			var latest uint64
-			for key, known := range schemas {
+			for key, known := range setup.schemas {
 				if key.epoch == schema.Epoch && (columns == nil || key.version > latest) {
 					columns, latest = known, key.version
 				}
@@ -108,15 +126,12 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		schema.Columns = columns
 		return schema, nil
 	}
-	metadata := map[watchSchemaKey]watchSchemaMetadata{}
 	initialSchema := func(stream *chunkclient.Client) error {
-		initial, err := lookup(stream, false)
+		initial, err := setup.lookup(stream, false)
 		if err != nil {
 			return err
 		}
-		initialKey := watchSchemaKey{initial.Epoch, initial.Version}
-		schemas[initialKey] = initial.Columns
-		metadata[initialKey] = schemaMetadataOf(initial)
+		setup.rememberSchema(initial)
 		return nil
 	}
 	// Replication carries parameter bytes and needs no schema lookup.
@@ -130,10 +145,11 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	if watch.areaInput {
 		inputCtx, stopInput := context.WithCancel(ctx)
 		defer stopInput()
-		watch.areas = &watchAreaInput{commands: readWatchAreaCommands(inputCtx, term.In), stderr: term.Out}
+		watch.areas = &watchAreaInput{commands: readWatchAreaCommands(inputCtx, term.In)}
 	}
 	position := watch.after
 	watch.delivered = &position
+	watch.stderr = term.Out
 	reconnecting := false
 	named := watch.columns
 	var failedSlot error
@@ -162,19 +178,21 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			}
 		} else if err == nil && reconnecting && len(named) != 0 {
 			var current *chunkclient.Schema
-			if current, err = lookup(stream, false); err != nil {
+			if current, err = setup.lookup(stream, false); err != nil {
 				err = &watchConnectionError{err}
 			} else {
+				setup.rememberSchema(current)
 				watch.statement, named, err = renameWatchColumns(watch.statement, named, current)
 			}
 		}
 		if err == nil {
 			connection := watch
+			connection.columns = named
 			if watch.areas != nil {
 				connection.statement = watch.areas.withCurrentArea(watch.statement, watch.initialArea)
 			}
 			if !target.Routed() {
-				stream, err = connect.Dial(ctx, opts, endpoint, login)
+				stream, err = setup.dial()
 			}
 			if err != nil {
 				err = &watchConnectionError{err}
@@ -185,7 +203,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 					watch.statement = withoutTakeover(watch.statement)
 					watch.takeover = false
 				}
-				err = runWatchConnection(ctx, connection, stream, stdout, schemas, lookup, metadata)
+				err = setup.runWatchConnection(ctx, connection, stream, stdout)
 				stream = nil // runWatchConnection closed it.
 			}
 		}
@@ -194,6 +212,10 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		}
 		if err == nil || ctx.Err() != nil {
 			return err
+		}
+		if watch.areas != nil && !watch.areas.coveredBy(position) && watchCanReconnect(err, target) {
+			cut := watch.areas.cut
+			return fmt.Errorf("WATCH AREA: disconnected before covering %s:%d, rebuild the affected areas: %w", cut.Epoch, cut.Revision, err)
 		}
 		slotFailed := (primary.Epoch != "" || primary.MemberID != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
 		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target) {
@@ -212,10 +234,11 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			}
 			return fmt.Errorf("watch gave up after %d reconnect attempts: %w", connect.MaxRetries, err)
 		}
-		if position.Epoch != "" && watch.member == "" {
-			watch.statement = resumeWatchStatement(watch.statement, position)
-		} else if watch.catalog {
+		if watch.catalog {
 			watch.statement = "WATCH CATALOG"
+			watch.rebuildCatalog = true
+		} else if position.Epoch != "" && watch.member == "" {
+			watch.statement = resumeWatchStatement(watch.statement, position)
 		}
 		if err := connect.RetryPause(ctx, attempt); err != nil {
 			return nil
@@ -264,24 +287,30 @@ func resumeWatchStatement(statement string, position Position) string {
 	return fmt.Sprintf("%s AFTER %s %d", strings.Join(words, " "), position.Epoch, position.Revision)
 }
 
-func runWatchConnection(ctx context.Context, watch Options, stream *chunkclient.Client, stdout io.Writer, schemas map[watchSchemaKey][]chunkclient.Column, lookup func(*chunkclient.Client, bool) (*chunkclient.Schema, error), metadata map[watchSchemaKey]watchSchemaMetadata) error {
+func (setup *watchSetup) runWatchConnection(ctx context.Context, watch Options, stream *chunkclient.Client, stdout io.Writer) error {
 	defer stream.Close()
 	fetch := func(watchSchemaKey) (*chunkclient.Schema, error) {
-		schema, err := lookup(nil, false)
-		if err != nil {
+		schema, err := setup.lookup(nil, false)
+		var moved *connect.DiscoveryError
+		if err != nil && (connect.TransportFailure(err) || errors.As(err, &moved)) {
 			return nil, &watchConnectionError{err}
 		}
 		return schema, err
 	}
 	for rejoining := false; ; rejoining = true {
-		position, reader, err := startWatch(ctx, watch, stream, stdout, rejoining)
+		position, reader, err := setup.startWatch(ctx, watch, stream, stdout, rejoining)
 		if err != nil {
 			return err
 		}
-		if !watch.catalog && watch.delivered != nil && (watch.member != "" || watch.delivered.Epoch == "") {
+		if watch.rebuildCatalog {
+			if err := printCatalogPosition(stdout, "resync", position, watch.json); err != nil {
+				return err
+			}
+			*watch.delivered = Position{}
+		} else if !watch.catalog && watch.slot == "" && watch.delivered.Epoch == "" {
 			*watch.delivered = position
 		}
-		err = consumeWatch(ctx, watch, reader, stdout, schemas, fetch, metadata)
+		err = consumeWatch(ctx, watch, reader, stdout, setup.schemas, fetch, setup.metadata)
 		if !errors.Is(err, errWatchRebalance) {
 			return err
 		}
@@ -291,10 +320,11 @@ func runWatchConnection(ctx context.Context, watch Options, stream *chunkclient.
 		// The server returns this socket to ordinary requests after releasing
 		// the old generation. Rejoin at the slot's saved partition positions.
 		if len(watch.columns) != 0 {
-			current, err := lookup(stream, true)
+			current, err := setup.lookup(stream, true)
 			if err != nil {
 				return &watchConnectionError{err}
 			}
+			setup.rememberSchema(current)
 			watch.statement, watch.columns, err = renameWatchColumns(watch.statement, watch.columns, current)
 			if err != nil {
 				return err
@@ -312,6 +342,9 @@ type watchStream interface {
 }
 
 func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout io.Writer, schemas map[watchSchemaKey][]chunkclient.Column, fetch func(watchSchemaKey) (*chunkclient.Schema, error), contexts ...map[watchSchemaKey]watchSchemaMetadata) (resultErr error) {
+	if watch.stderr == nil {
+		watch.stderr = io.Discard
+	}
 	metadata := map[watchSchemaKey]watchSchemaMetadata{}
 	if len(contexts) > 0 {
 		metadata = contexts[0]
@@ -321,7 +354,7 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 	// Acknowledgements and UNWATCH share the writer. Keep pending state under
 	// the same lock so cancellation flushes only changes printed beforehand.
 	var sendMu sync.Mutex
-	var pending, lastRevision uint64
+	var pending, lastRevision, sentACKs uint64
 	var pendingArea string
 	var areaHandled chan struct{}
 	var areaCommands <-chan watchAreaCommand
@@ -347,6 +380,7 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 		if err := stream.AckWatch(lastRevision); err != nil {
 			return fmt.Errorf("ACK: %w", err)
 		}
+		sentACKs++
 		pending = 0
 		return nil
 	}
@@ -374,7 +408,7 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 				}
 				sendMu.Lock()
 				if command.err != nil {
-					output.PrintError(watch.areas.stderr, command.err, watch.json)
+					output.PrintError(watch.stderr, command.err, watch.json)
 					sendMu.Unlock()
 					continue
 				}
@@ -418,13 +452,21 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 		push, err := stream.ReadWatch()
 		if err != nil {
 			var server *chunkclient.ServerError
-			if areaHandled != nil && errors.As(err, &server) && server.Code == "INVALID_ARGUMENT" && !connect.IsLeaderRefusal(err) {
+			if errors.As(err, &server) && (server.Code == "INVALID_ARGUMENT" && !connect.IsLeaderRefusal(err) || server.AdmissionRefused()) {
 				sendMu.Lock()
 				if pendingArea != "" {
 					if ctx.Err() == nil {
-						output.PrintError(watch.areas.stderr, err, watch.json)
+						output.PrintError(watch.stderr, err, watch.json)
 					}
 					finishArea()
+					sendMu.Unlock()
+					continue
+				}
+				// ACK success is silent. Only a previously sent ACK can be
+				// refused here, and a later ACK covers the earlier output.
+				if !ending && sentACKs > 0 && server.AdmissionRefused() {
+					sentACKs--
+					output.PrintError(watch.stderr, fmt.Errorf("ACK: %w", err), watch.json)
 					sendMu.Unlock()
 					continue
 				}
@@ -450,9 +492,10 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 					return err
 				}
 				watch.areas.current = clause
-				if watch.delivered != nil {
-					*watch.delivered = position
+				if watch.areas.cut.Epoch == position.Epoch && position.Revision < watch.areas.cut.Revision {
+					return errors.New("WATCH AREA: replacement position moved backwards, rebuild the affected areas")
 				}
+				watch.areas.cut = position
 			}
 			sendMu.Lock()
 			finishArea()
@@ -514,6 +557,9 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 			} else if kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" {
 				revision, _ := push.Items[2].Uint64()
 				*watch.delivered = Position{Epoch: string(push.Items[1].Bulk), Revision: revision}
+				if watch.areas != nil && (kind == "resync" || watch.areas.coveredBy(*watch.delivered)) {
+					watch.areas.cut = Position{}
+				}
 			}
 		}
 		if watch.slot != "" && (kind == "change" || kind == "chunks" || kind == "progress") {

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
-	"github.com/chunkdb/chunk-cli/v2/internal/cql"
 )
 
 // GroupIdentity is immutable across elections and changes to the voting set.
@@ -13,8 +12,8 @@ type GroupIdentity struct {
 	GroupID, Genesis, RosterDigest string
 }
 
-// ReplicationGroup is the local member's view. Older members can report
-// fenced membership without any election fields.
+// ReplicationGroup describes the local member. Identity fields are available
+// after bootstrap. Role stays empty on a member without election admission.
 type ReplicationGroup struct {
 	GroupIdentity
 	State, MemberID, Role, LeaderID string
@@ -23,10 +22,32 @@ type ReplicationGroup struct {
 	WritesFenced, ElectionsFenced   bool
 }
 
+// Serving reports a leader that admits writes in its term.
 func (g ReplicationGroup) Serving() bool {
 	return g.State == "bootstrapped" && g.Role == "leader" && g.LeaderID == g.MemberID &&
 		g.Term != 0 && !g.WritesFenced && !g.ElectionsFenced
 }
+
+// ReplicationVoter identifies a roster member and the user it authenticates as.
+type ReplicationVoter struct {
+	MemberID, Endpoint, PeerUser string
+}
+
+// ReplicationPosition identifies a committed log entry by term and index.
+type ReplicationPosition struct {
+	Term, Index uint64
+}
+
+// ReplicationGroupStatus is the SHOW reply. Commit is nil when the member
+// reports no committed position. IncomingVoters is the proposed voting set
+// during a membership change.
+type ReplicationGroupStatus struct {
+	ReplicationGroup
+	Voters, IncomingVoters, Learners []ReplicationVoter
+	Commit                           *ReplicationPosition
+}
+
+const maxGroupMembers = 64
 
 func validMemberID(id string) bool {
 	return len(id) > 0 && len(id) <= 64 && id[0] != '_' && id[0] != '-' &&
@@ -52,8 +73,8 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 	if err := validateReplyFields(command, value, replyField{"state", KindBulk, false}); err != nil {
 		return group, err
 	}
-	text := func(key string) string {
-		field, _ := value.Lookup(key)
+	text := func(name string) string {
+		field, _ := value.Lookup(name)
 		return string(field.Bulk)
 	}
 	group.State = text("state")
@@ -79,7 +100,7 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 		return group, nil
 	case "bootstrap_required", "bootstrapped":
 	default:
-		return group, fmt.Errorf("%s: invalid group state", command)
+		return group, fmt.Errorf("%s: invalid state %q", command, group.State)
 	}
 	if err := validateReplyFields(command, value, replyField{"writes_fenced", KindBool, false}, replyField{"elections_fenced", KindBool, false}); err != nil {
 		return group, err
@@ -96,7 +117,7 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 		group.Genesis, group.RosterDigest = text("genesis"), text("roster_digest")
 		if strings.Trim(group.GroupID, "0") == "" || !validMemberID(group.MemberID) ||
 			!validDigest(group.Genesis) || strings.Trim(group.Genesis, "0") == "" || !validDigest(group.RosterDigest) {
-			return group, fmt.Errorf("%s: invalid group identity or digest", command)
+			return group, fmt.Errorf("%s: invalid member identity or digest", command)
 		}
 	}
 	if term, found := value.Lookup("term"); found || election {
@@ -134,64 +155,97 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 	return group, nil
 }
 
-// ParseReplicationGroup checks the SHOW reply before displaying the roster.
-// Joint configurations may list the same voter in both voting sets.
-func ParseReplicationGroup(value Value) (ReplicationGroup, error) {
+func parseGroupMembers(command, key string, list Value) ([]ReplicationVoter, error) {
+	if len(list.Items) > maxGroupMembers {
+		return nil, fmt.Errorf("%s: too many %s", command, key)
+	}
+	members := make([]ReplicationVoter, len(list.Items))
+	for i, item := range list.Items {
+		if err := validateReplyFields(command, item, replyField{"member_id", KindBulk, false},
+			replyField{"endpoint", KindBulk, false}, replyField{"peer_user", KindBulk, false}); err != nil {
+			return nil, err
+		}
+		id, _ := item.Lookup("member_id")
+		endpoint, _ := item.Lookup("endpoint")
+		user, _ := item.Lookup("peer_user")
+		member := ReplicationVoter{string(id.Bulk), string(endpoint.Bulk), string(user.Bulk)}
+		if !validMemberID(member.MemberID) || member.Endpoint == "" || member.PeerUser == "" ||
+			i > 0 && member.MemberID <= members[i-1].MemberID {
+			return nil, fmt.Errorf("%s: invalid member %d in %s", command, i, key)
+		}
+		members[i] = member
+	}
+	return members, nil
+}
+
+// ParseReplicationGroup decodes SHOW REPLICATION GROUP, including a
+// zero-valued committed position at genesis.
+func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 	const command = "SHOW REPLICATION GROUP"
 	group, err := parseGroupIdentity(command, value)
-	if err != nil || group.State == "standalone" {
-		return group, err
+	if err != nil {
+		return nil, err
 	}
-	for _, pair := range [][2]string{{"commit_term", "commit_index"}, {"last_term", "last_index"}} {
-		_, term := value.Lookup(pair[0])
-		_, index := value.Lookup(pair[1])
-		if term || index {
-			if err := validateReplyFields(command, value, replyField{pair[0], replyUint, false}, replyField{pair[1], replyUint, false}); err != nil {
-				return group, err
-			}
+	status := &ReplicationGroupStatus{ReplicationGroup: group}
+	if group.State == "standalone" {
+		return status, nil
+	}
+	position := func(term, index string) (*ReplicationPosition, error) {
+		termValue, hasTerm := value.Lookup(term)
+		indexValue, hasIndex := value.Lookup(index)
+		if !hasTerm && !hasIndex {
+			return nil, nil
 		}
+		if err := validateReplyFields(command, value, replyField{term, replyUint, false}, replyField{index, replyUint, false}); err != nil {
+			return nil, err
+		}
+		cut := &ReplicationPosition{}
+		cut.Term, _ = termValue.Uint64()
+		cut.Index, _ = indexValue.Uint64()
+		return cut, nil
+	}
+	if status.Commit, err = position("commit_term", "commit_index"); err != nil {
+		return nil, err
+	}
+	if _, err := position("last_term", "last_index"); err != nil {
+		return nil, err
 	}
 	for _, field := range []replyField{{"applied_index", replyUint, false}, {"voted_for", KindBulk, false}} {
-		if _, ok := value.Lookup(field.name); ok {
+		if _, found := value.Lookup(field.name); found {
 			if err := validateReplyFields(command, value, field); err != nil {
-				return group, err
+				return nil, err
 			}
 		}
 	}
-	type member struct{ endpoint, user string }
-	members := make(map[string]member)
-	for _, key := range []string{"voters", "incoming_voters", "learners"} {
-		list, found := value.Lookup(key)
-		if !found && key != "voters" {
+	// A joint configuration can list a voter in both voting sets. A learner
+	// belongs to neither.
+	members := make(map[string]ReplicationVoter)
+	for _, set := range []struct {
+		key  string
+		list *[]ReplicationVoter
+	}{{"voters", &status.Voters}, {"incoming_voters", &status.IncomingVoters}, {"learners", &status.Learners}} {
+		list, found := value.Lookup(set.key)
+		if !found && set.key != "voters" {
 			continue
 		}
-		if err := validateReplyFields(command, value, replyField{key, KindArray, false}); err != nil {
-			return group, err
+		if err := validateReplyFields(command, value, replyField{set.key, KindArray, false}); err != nil {
+			return nil, err
 		}
-		if len(list.Items) > 64 || group.State == "bootstrap_required" && len(list.Items) != 0 ||
-			key == "voters" && group.State == "bootstrapped" && len(list.Items) == 0 {
-			return group, fmt.Errorf("%s: invalid %s count", command, key)
+		if *set.list, err = parseGroupMembers(command, set.key, list); err != nil {
+			return nil, err
 		}
-		previous := ""
-		for _, item := range list.Items {
-			if err := validateReplyFields(command, item, replyField{"member_id", KindBulk, false},
-				replyField{"endpoint", KindBulk, false}, replyField{"peer_user", KindBulk, false}); err != nil {
-				return group, err
+		for _, member := range *set.list {
+			if other, seen := members[member.MemberID]; seen && (set.key != "incoming_voters" || other != member) {
+				return nil, fmt.Errorf("%s: conflicting entries for member %s", command, member.MemberID)
 			}
-			id, _ := item.Lookup("member_id")
-			endpoint, _ := item.Lookup("endpoint")
-			user, _ := item.Lookup("peer_user")
-			name, entry := string(id.Bulk), member{string(endpoint.Bulk), string(user.Bulk)}
-			other, seen := members[name]
-			if _, err := groupEndpoint(entry.endpoint); err != nil || !validMemberID(name) || name <= previous ||
-				!cql.ValidIdentifier(entry.user) || len(entry.user) > 63 || seen && (key != "incoming_voters" || other != entry) {
-				return group, fmt.Errorf("%s: invalid member in %s", command, key)
-			}
-			members[name], previous = entry, name
+			members[member.MemberID] = member
 		}
 	}
-	if len(members) > 64 {
-		return group, fmt.Errorf("%s: too many members", command)
+	// A removed member stays in no set. A fenced one can be either.
+	_, local := members[group.MemberID]
+	local = local || group.Role == "removed" || group.Role == "fenced"
+	if group.State == "bootstrapped" && (!local || len(status.Voters) == 0) || group.State == "bootstrap_required" && len(members) != 0 {
+		return nil, fmt.Errorf("%s: voters disagree with group state", command)
 	}
-	return group, nil
+	return status, nil
 }

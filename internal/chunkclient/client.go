@@ -395,16 +395,28 @@ func (c *Client) mayApply(requests []Request) bool {
 	return false
 }
 
-// trackTransaction follows BEGIN, COMMIT and ROLLBACK through the replies.
+// InTransaction reports whether this connection has an open transaction.
+func (c *Client) InTransaction() bool { return c.inTransaction && c.broken == nil }
+
 func (c *Client) trackTransaction(requests []Request, replies []Reply) {
 	for i, reply := range replies {
-		switch statementWord(requests[i].Statement) {
+		switch verb := statementWord(requests[i].Statement); verb {
 		case "BEGIN":
 			if reply.Err == nil {
 				c.inTransaction = true
 			}
 		case "COMMIT", "ROLLBACK":
-			c.inTransaction = false
+			switch err := reply.Err; {
+			case err == nil, verb == "COMMIT" && (err.Code == "CONFLICT" || err.Code == "DISK_FULL" || err.Code == "OUTCOME_UNKNOWN"):
+				c.inTransaction = false
+			case err.Code == "SYNTAX", err.Code == "RATE_LIMITED", err.AdmissionRefused():
+				// The server refused the command before taking the transaction.
+			case c.inTransaction:
+				// Cancellation and other failures can occur on either side of
+				// the point where COMMIT takes ownership of the transaction.
+				c.RejectReply(err)
+				return
+			}
 		}
 	}
 }

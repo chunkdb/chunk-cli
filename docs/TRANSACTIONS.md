@@ -44,6 +44,8 @@ kind = 5
 ```
 
 The `chunk*>` prompt means a transaction is open.
+If a syntax error, statement quota or memory admission limit prevents COMMIT or ROLLBACK from running, the prompt stays `chunk*>`. Correct the statement or wait for the limit to clear, then retry the control statement or roll back.
+If the transaction state is ambiguous, the CLI closes the connection. A lost COMMIT reply or `OUTCOME_UNKNOWN` requires checking what was committed before replaying writes.
 Writes print `(applies at COMMIT)` until `COMMIT` publishes them.
 A revision orders committed changes within the table; committed chunks share that revision.
 A commit without writes prints `(nothing written)`.
@@ -107,6 +109,7 @@ The entire file is read before connecting and runs again from `BEGIN` for `rerun
 A `reread` error is not retried: the same statements would fail the same way.
 Each attempt uses a new connection, so an unfinished transaction is discarded before another attempt.
 There are at most six attempts; each waits the error's `retry_after_ms`, at most 10 seconds, when it has one, otherwise 25, 50, 100, 200 and 400 milliseconds.
+With `--managed`, a [leadership refusal](CONNECTION.md#refused-and-uncertain-writes) also runs the file once more on the serving leader.
 `--no-retry` runs the file once.
 The final error preserves its code and exit class and reports the number of attempts.
 A connection failure or `OUTCOME_UNKNOWN` is reported without replay because the commit may have applied; a connection lost after `COMMIT` was sent exits 5.

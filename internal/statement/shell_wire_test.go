@@ -50,6 +50,49 @@ func TestShellSelfKillReply(t *testing.T) {
 	}
 }
 
+func TestShellRefusedEndKeepsStagedWrites(t *testing.T) {
+	for _, tc := range []struct{ command, refusal string }{
+		{"COMMIT", "RATE_LIMITED reason=statements_per_sec"},
+		{"COMMIT", "BUSY reason=user_admission_memory"},
+		{"ROLLBACK typo", "SYNTAX reason=syntax"},
+	} {
+		t.Run(tc.refusal, func(t *testing.T) {
+			commands := []string{"BEGIN", testwire.FirstWrite, tc.command, testwire.NextWrite, "ROLLBACK", testwire.FirstWrite}
+			uri, done := testwire.Script(t, commands, []string{"+OK\r\n", "_\r\n", "-ERR " + tc.refusal + " refused\r\n", "_\r\n", "+OK\r\n", ":9\r\n"})
+			var out, failure bytes.Buffer
+			code := cli.Run([]string{"--uri", uri, "shell"}, strings.NewReader(strings.Join(commands, "\n")), &out, &failure)
+			testwire.Wait(t, done)
+			const want = "chunk> OK\nchunk*> (applies at COMMIT)\nchunk*> chunk*> (applies at COMMIT)\nchunk*> OK\nchunk> 9\nchunk> "
+			if code != 0 || out.String() != want || !strings.Contains(failure.String(), tc.refusal) {
+				t.Fatal(code, out.String(), failure.String())
+			}
+		})
+	}
+}
+
+func TestShellLostStagedWriteAfterMalformedCommit(t *testing.T) {
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{
+		{Command: "BEGIN", Reply: "+OK\r\n"}, {Command: "COMMIT typo", Reply: "-ERR SYNTAX invalid\r\n"},
+		{Command: testwire.FirstWrite},
+	}})
+	var out, failure bytes.Buffer
+	code := cli.Run([]string{"--uri", uri, "shell"}, strings.NewReader("BEGIN\nCOMMIT typo\n"+testwire.FirstWrite+"\n"), &out, &failure)
+	testwire.Wait(t, done)
+	if code != 1 || out.String() != "chunk> OK\nchunk*> chunk*> " || !strings.Contains(failure.String(), "SYNTAX") || strings.Contains(failure.String(), "outcome is unknown") {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
+func TestShellDiscardsAmbiguousCommitSession(t *testing.T) {
+	uri, done := testwire.Script(t, []string{"BEGIN", "COMMIT"}, []string{"+OK\r\n", "-ERR TIMEOUT applied=false stopped\r\n"})
+	var out, failure bytes.Buffer
+	code := cli.Run([]string{"--uri", uri, "shell"}, strings.NewReader("BEGIN\nCOMMIT\nPING\n"), &out, &failure)
+	testwire.Wait(t, done)
+	if code == 0 || out.String() != "chunk> OK\nchunk*> " || !strings.Contains(failure.String(), "TIMEOUT") {
+		t.Fatal(code, out.String(), failure.String())
+	}
+}
+
 func TestShellRejectsMalformedTransactionReply(t *testing.T) {
 	for _, control := range []struct{ statement, reply, failure string }{
 		{"BEGIN", "+PONG\r\n", "BEGIN: expected OK"},

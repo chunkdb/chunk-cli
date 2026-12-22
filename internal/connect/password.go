@@ -17,10 +17,9 @@ import (
 // passwordEnv names the environment variable with the login password.
 const passwordEnv = "CHUNKDB_PASSWORD"
 
-// Login returns the user and password to log in with. The user is
-// --user or the URI's; the password comes from --password-file, the URI,
-// CHUNKDB_PASSWORD, or is asked for when stdin is a terminal. Without a user
-// the connection logs in without one.
+// Login selects --user or the URI user. It checks --password-file, the URI
+// password for that same user, then CHUNKDB_PASSWORD. With no password it
+// prompts on a supported terminal. With no user it skips authentication.
 func Login(opts Options, URI chunkuri.Parsed, term output.Console) (chunkclient.Login, error) {
 	user := URI.User
 	if opts.User != "" {

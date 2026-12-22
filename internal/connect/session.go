@@ -23,39 +23,31 @@ func (s *Session) CancelOnInterrupt(stderr io.Writer) func() {
 	// attempt changes leaders before the cancellation goroutine finishes.
 	location := s.Location
 	return CancelOnInterrupt(s.Client, func() (*chunkclient.Client, error) {
-		return s.Target.DialRelated(context.Background(), location, s.Login)
+		return s.Target.DialMember(context.Background(), location, s.Login)
 	}, stderr)
 }
 
 // Request accepts one prepared request outside a transaction. Only an
-// explicit refusal of that request permits sending it on a new session.
+// explicit refusal of that request permits sending it on a new session, once.
+// Discovery waits for a serving leader before the second attempt.
 func (s *Session) Request(send func(*chunkclient.Client) error) error {
 	err := send(s.Client)
-	for attempt := 0; s.Broken() == nil && s.Target.NoteLeaderRefusal(err); {
-		if attempt == MaxRetries {
-			s.RejectReply(err)
-			return err
-		}
-		if failure := s.reconnect(&attempt); failure != nil {
-			return fmt.Errorf("leader discovery failed (%v): %w", failure, err)
-		}
-		err = send(s.Client)
+	if s.Broken() != nil || !s.Target.NoteLeaderRefusal(err) {
+		return err
 	}
-	return err
+	if failure := s.Reconnect(); failure != nil {
+		return fmt.Errorf("leader discovery failed (%v): %w", failure, err)
+	}
+	return send(s.Client)
 }
 
-// Reconnect replaces a lost shell connection without resending a statement.
+// Reconnect replaces the connection without resending a statement.
 func (s *Session) Reconnect() error {
-	attempt := 0
-	return s.reconnect(&attempt)
-}
-
-func (s *Session) reconnect(attempt *int) error {
 	_ = s.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	*attempt++
-	client, location, err := s.Target.openWithRetry(ctx, s.Login, attempt)
+	attempt := 1
+	client, location, err := s.Target.openWithRetry(ctx, s.Login, &attempt)
 	if err != nil {
 		s.RejectReply(err)
 		return err

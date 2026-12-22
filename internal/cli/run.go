@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
@@ -17,7 +18,19 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/watch"
 )
 
-const version = "1.2.0"
+var version = func() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return moduleVersion(info.Main.Version)
+	}
+	return moduleVersion("")
+}()
+
+func moduleVersion(tag string) string {
+	if strings.HasPrefix(tag, "v2.") {
+		return strings.TrimPrefix(tag, "v")
+	}
+	return "2.0.0-dev"
+}
 
 // Run runs the CLI and returns the exit status.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

@@ -100,6 +100,10 @@ func printCatalogEvent(w io.Writer, push chunkclient.Value, json bool) error {
 	if err != nil {
 		return err
 	}
+	return printCatalogPosition(w, kind, position, json)
+}
+
+func printCatalogPosition(w io.Writer, kind string, position Position, json bool) error {
 	if json {
 		return output.WriteJSON(w, output.OrderedMap{{Key: "type", Value: kind}, {Key: "position", Value: position}})
 	}
@@ -107,9 +111,5 @@ func printCatalogEvent(w io.Writer, push chunkclient.Value, json bool) error {
 	if kind == "resync" {
 		line = fmt.Sprintf("resync %s:%d; rebuild your catalog from the next snapshot\n", position.Epoch, position.Revision)
 	}
-	n, err := io.WriteString(w, line)
-	if err == nil && n != len(line) {
-		err = io.ErrShortWrite
-	}
-	return err
+	return writeWatchLine(w, line)
 }

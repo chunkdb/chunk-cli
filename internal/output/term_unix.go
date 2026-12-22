@@ -3,11 +3,9 @@
 package output
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"syscall"
 	"unsafe"
 )
@@ -48,49 +46,5 @@ func readPasswordNoEcho(f *os.File, prompt string, out io.Writer) (string, error
 		return "", fmt.Errorf("turn off echo: %w", err)
 	}
 
-	interrupted := make(chan os.Signal, 1)
-	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-interrupted:
-			_ = setTermios(fd, &saved)
-			fmt.Fprintln(out)
-			os.Exit(130)
-		case <-done:
-		}
-	}()
-	defer func() {
-		signal.Stop(interrupted)
-		close(done)
-		_ = setTermios(fd, &saved)
-		// The newline the user typed was not echoed.
-		fmt.Fprintln(out)
-	}()
-
-	fmt.Fprint(out, prompt)
-
-	var line []byte
-	buf := make([]byte, 1)
-	for {
-		n, err := f.Read(buf)
-		if n == 1 {
-			if buf[0] == '\n' {
-				break
-			}
-			line = append(line, buf[0])
-			continue
-		}
-		if err != nil {
-			// End of input (Ctrl-D) ends a typed line too.
-			if len(line) == 0 {
-				return "", errors.New("no password was typed")
-			}
-			break
-		}
-	}
-	if len(line) > 0 && line[len(line)-1] == '\r' {
-		line = line[:len(line)-1]
-	}
-	return string(line), nil
+	return readHiddenLine(f, prompt, out, func() error { return setTermios(fd, &saved) })
 }

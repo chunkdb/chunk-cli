@@ -23,9 +23,9 @@ func (s memberWatchStream) AckWatch(revision uint64) error {
 	return s.AckMemberWatch(revision, s.generation)
 }
 
-func startWatch(ctx context.Context, watch Options, stream *chunkclient.Client, stdout io.Writer, rejoining bool) (Position, watchStream, error) {
+func (setup *watchSetup) startWatch(ctx context.Context, watch Options, stream *chunkclient.Client, stdout io.Writer, rejoining bool) (Position, watchStream, error) {
 	if watch.member != "" {
-		return startMemberWatch(ctx, watch, stream, stdout, rejoining)
+		return setup.startMemberWatch(ctx, watch, stream, stdout, rejoining)
 	}
 	var start string
 	err := connect.Call(ctx, stream, func() error {
@@ -44,6 +44,9 @@ func startWatch(ctx context.Context, watch Options, stream *chunkclient.Client, 
 	if err != nil {
 		return Position{}, nil, err
 	}
+	if err := setup.verifyStart(ctx, watch, stream.Info(), position); err != nil {
+		return Position{}, nil, err
+	}
 	if watch.json {
 		err = output.WriteJSON(stdout, output.OrderedMap{{Key: "type", Value: "start"}, {Key: "position", Value: position}})
 	} else {
@@ -52,7 +55,7 @@ func startWatch(ctx context.Context, watch Options, stream *chunkclient.Client, 
 	return position, stream, err
 }
 
-func startMemberWatch(ctx context.Context, watch Options, stream *chunkclient.Client, stdout io.Writer, rejoining bool) (Position, watchStream, error) {
+func (setup *watchSetup) startMemberWatch(ctx context.Context, watch Options, stream *chunkclient.Client, stdout io.Writer, rejoining bool) (Position, watchStream, error) {
 	if info := stream.Info(); info == nil || !info.Supports("slot_members") {
 		return Position{}, nil, errors.New("WATCH: server does not support slot_members")
 	}
@@ -66,6 +69,9 @@ func startMemberWatch(ctx context.Context, watch Options, stream *chunkclient.Cl
 		return Position{}, nil, &watchConnectionError{err}
 	}
 	position := Position{Epoch: assignment.Epoch, Revision: assignment.Revision}
+	if err := setup.verifyStart(ctx, watch, stream.Info(), position); err != nil {
+		return Position{}, nil, err
+	}
 	if watch.json {
 		err = output.WriteJSON(stdout, output.OrderedMap{{Key: "type", Value: "start"}, {Key: "position", Value: position},
 			{Key: "generation", Value: assignment.Generation}, {Key: "partitions", Value: assignment.Partitions}})

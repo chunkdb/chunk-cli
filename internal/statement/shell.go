@@ -101,6 +101,7 @@ Data
   GET BLOCKS, AGGREGATE CHUNK|AREA|BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES,
   SHOW TABLE STATS
   SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH and TAG $n.
+  IF VERSION requires a single server address or --managed.
 Tables and migrations
   CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, CHECK TABLE, SWAP TABLES,
   CREATE INDEX, DROP INDEX, PROMOTE TABLE,
@@ -118,6 +119,8 @@ Feeds
   CREATE SLOT, DROP SLOT, SHOW SLOTS [ON table] [PREFIX 'name']
   APPLY $1, APPLY CATALOG $1, SHOW APPLIED CATALOG
   APPLY GROUP is accepted by the parser but unavailable on the server.
+  SHOW REPLICATION GROUP reports the local member's state.
+  REPLICATION HELLO and REPLICATION FETCH use a dedicated single-address shell.
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
   Use --channel <name> to select commits by their published message channel.
   Use watch <table> --replication for WATCH REPLICATION.
@@ -126,7 +129,7 @@ Feeds
   Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
   A slot watch sends ACK as it prints events. Ctrl-C sends UNWATCH.
 Server
-  SHOW REPLICATION GROUP, ALTER REPLICATION GROUP ADD MEMBER | REMOVE MEMBER
+  ALTER REPLICATION GROUP ADD MEMBER | REMOVE MEMBER needs --managed.
   PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], --out <file> BACKUP STREAM,
   RESTORE TABLE, RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION

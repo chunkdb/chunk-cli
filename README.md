@@ -56,7 +56,7 @@ chunk-cli --uri "$GROUP_URI" --managed shell
 chunk-cli --uri 'chunks://admin@a.example/' --endpoint b.example --managed watch world_cli
 ```
 
-`group` prints the members, their observed roles and the reported leader. Use `--managed` to connect to the serving leader. The shell and watches reconnect after a leader change. See [Connection](docs/CONNECTION.md#managed-replication-groups) for write refusals and watch resumption.
+`group` prints the members, their observed roles and the reported leader. Use `--managed` to connect to the serving leader. The shell and watches reconnect after a leader change. See [Connection](docs/CONNECTION.md#managed-replication-groups) for write refusals, uncertain writes and watch resumption, or run the [managed write example](examples/managed-write.sh).
 
 ## Guides
 

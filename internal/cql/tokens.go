@@ -125,6 +125,49 @@ func routingLetter(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
 }
 
+// HasVersionGuard recognizes IF VERSION with an integer or parameter, skipping
+// quoted text and conditions on a column named version.
+func HasVersionGuard(text string) bool {
+	for len(text) > 0 {
+		switch {
+		case text[0] == '\'' || text[0] == '"':
+			// Doubled quotes start another quoted span.
+			end := strings.IndexByte(text[1:], text[0])
+			if end < 0 {
+				return false
+			}
+			text = text[end+2:]
+		case text[0] >= '0' && text[0] <= '9':
+			// A floating-point literal can end immediately before IF.
+			text = strings.TrimLeft(text, "0123456789.eE")
+		case routingLetter(text[0]):
+			word, rest := Word(text)
+			text = rest
+			if !strings.EqualFold(word, "IF") {
+				continue
+			}
+			rest = strings.TrimLeft(rest, " \t")
+			if len(rest) == 0 || !routingLetter(rest[0]) {
+				continue
+			}
+			keyword, tail := Word(rest)
+			if !strings.EqualFold(keyword, "VERSION") {
+				continue
+			}
+			value := strings.TrimLeft(tail, " \t")
+			if len(value) > 1 && value[0] == '-' && value[1] != '$' {
+				value = value[1:] // Part of the integer only directly before a digit.
+			}
+			if len(value) > 0 && (value[0] == '$' || value[0] >= '0' && value[0] <= '9') {
+				return true
+			}
+		default:
+			text = text[1:]
+		}
+	}
+	return false
+}
+
 func ValidIdentifier(name string) bool {
 	return name != "" && (name[0] < '0' || name[0] > '9') && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
