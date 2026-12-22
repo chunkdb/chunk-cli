@@ -120,9 +120,9 @@ func (t Target) Routed() bool { return t.group != nil || len(t.endpoints) > 1 }
 
 func (t Target) CheckStatement(statement string) error {
 	table, local := routingPrefix(statement)
-	// Members of one verified group share epochs and versions, and any of
-	// them can report the group.
-	if t.group != nil && (local == versionGuard || local == showGroup) {
+	// Members of one verified group share epochs, versions and request IDs,
+	// and any of them can report the group.
+	if t.group != nil && (local == versionGuard || local == showGroup || local == showCommit) {
 		return nil
 	}
 	if local != "" {

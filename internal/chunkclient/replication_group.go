@@ -45,6 +45,20 @@ type ReplicationGroupStatus struct {
 	ReplicationGroup
 	Voters, IncomingVoters, Learners []ReplicationVoter
 	Commit                           *ReplicationPosition
+	// Mode is membership or synchronous, empty on servers that omit it.
+	Mode string
+	// DurableIndex and AppliedDurableIndex are the synced ends of the log and
+	// of the tables with synchronous writes.
+	DurableIndex, AppliedDurableIndex *uint64
+	// Progress is the leader's view of the other members.
+	Progress []ReplicationProgress
+}
+
+// ReplicationProgress is how far one member confirmed the leader's log.
+type ReplicationProgress struct {
+	MemberID      string
+	MatchedIndex  uint64
+	NeedsSnapshot bool
 }
 
 const maxGroupMembers = 64
@@ -217,6 +231,9 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 			}
 		}
 	}
+	if err := parseSynchronousStatus(command, value, status); err != nil {
+		return nil, err
+	}
 	// A joint configuration can list a voter in both voting sets. A learner
 	// belongs to neither.
 	members := make(map[string]ReplicationVoter)
@@ -248,4 +265,49 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 		return nil, fmt.Errorf("%s: voters disagree with group state", command)
 	}
 	return status, nil
+}
+
+// parseSynchronousStatus reads the fields of a group that can take writes
+// with a quorum. Servers without that mode omit them.
+func parseSynchronousStatus(command string, value Value, status *ReplicationGroupStatus) error {
+	if mode, found := value.Lookup("mode"); found {
+		if err := validateReplyFields(command, value, replyField{"mode", KindBulk, false}); err != nil {
+			return err
+		}
+		status.Mode = string(mode.Bulk)
+	}
+	for _, field := range []struct {
+		name string
+		dst  **uint64
+	}{{"durable_index", &status.DurableIndex}, {"applied_durable_index", &status.AppliedDurableIndex}} {
+		if index, found := value.Lookup(field.name); found {
+			if err := validateReplyFields(command, value, replyField{field.name, replyUint, false}); err != nil {
+				return err
+			}
+			number, _ := index.Uint64()
+			*field.dst = &number
+		}
+	}
+	progress, found := value.Lookup("progress")
+	if !found {
+		return nil
+	}
+	if err := validateReplyFields(command, value, replyField{"progress", KindArray, false}); err != nil {
+		return err
+	}
+	for _, item := range progress.Items {
+		if err := validateReplyFields(command, item, replyField{"member_id", KindBulk, false},
+			replyField{"matched_index", replyUint, false}, replyField{"needs_snapshot", KindBool, false}); err != nil {
+			return err
+		}
+		id, _ := item.Lookup("member_id")
+		matched, _ := item.Lookup("matched_index")
+		snapshot, _ := item.Lookup("needs_snapshot")
+		if !validMemberID(string(id.Bulk)) {
+			return fmt.Errorf("%s: invalid member in progress", command)
+		}
+		index, _ := matched.Uint64()
+		status.Progress = append(status.Progress, ReplicationProgress{string(id.Bulk), index, snapshot.Bool})
+	}
+	return nil
 }

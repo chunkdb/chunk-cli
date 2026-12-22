@@ -58,6 +58,16 @@ chunk-cli --uri 'chunks://admin@a.example/' --endpoint b.example --managed watch
 
 `group` prints the members, their observed roles and the reported leader. Use `--managed` to connect to the serving leader. The shell and watches reconnect after a leader change. See [Connection](docs/CONNECTION.md#managed-replication-groups) for write refusals, uncertain writes and watch resumption, or run the [managed write example](examples/managed-write.sh).
 
+## Repeat a write safely
+
+Give a write its own random ID, and let the CLI repeat it when the reply is lost. The server applies it once.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --id "$(uuidgen)" --retry-id 30s "SET BLOCK 1 1 IN world_cli kind = 3"
+```
+
+Without `--retry-id` the CLI never repeats a write whose outcome is unknown. See [Request IDs](docs/TRANSACTIONS.md#request-ids) or run the [request ID example](examples/request-id.sh).
+
 ## Guides
 
 - [Connection](docs/CONNECTION.md) covers login, TLS and connection errors.

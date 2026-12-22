@@ -86,3 +86,32 @@ func SlotChange(revision uint64) string {
 }
 
 const TaggedDeleteReturning = "DELETE BLOCK 0 0 0 FROM world RETURNING OLD text PUBLISH 'changed' 'done' TAG $1"
+
+// FeatureHello is a greeting that reports features and request ID limits.
+func FeatureHello(features ...string) Exchange {
+	list := fmt.Sprintf("*%d\r\n", len(features))
+	for _, feature := range features {
+		list += Bulk(feature)
+	}
+	return Exchange{Command: "HELLO 3", Reply: strings.Replace(Hello(), "%8\r\n", "%10\r\n", 1) + Bulk("features") + list +
+		Bulk("limits") + Map("request_id_window_ms", ":600000\r\n", "request_id_max_bytes", ":67108864\r\n")}
+}
+
+// Sent is a statement with its parameter frames. The reply follows the last.
+func Sent(statement, reply string, parameters ...string) []Exchange {
+	exchanges := []Exchange{{Command: statement}}
+	for _, parameter := range parameters {
+		exchanges = append(exchanges, Exchange{Command: fmt.Sprintf("$%d", len(parameter))}, Exchange{Command: parameter})
+	}
+	exchanges[len(exchanges)-1].Reply = reply
+	return exchanges
+}
+
+// Conversation joins the parts of one session.
+func Conversation(hello Exchange, parts ...[]Exchange) []Exchange {
+	session := []Exchange{hello}
+	for _, part := range parts {
+		session = append(session, part...)
+	}
+	return session
+}

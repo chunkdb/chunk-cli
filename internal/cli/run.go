@@ -51,6 +51,17 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	if opts.Statement.ID != "" || opts.Statement.RetryID > 0 {
+		switch command := strings.ToLower(rest[0]); command {
+		case "shell":
+			if opts.Statement.ID != "" {
+				return fail(errors.New("in the shell, put --id <id> before the statement; an ID belongs to one request"))
+			}
+		case "watch", "migrate", "migrations", "hello", "group", "backup":
+			return fail(fmt.Errorf("%s takes no --id or --retry-id", command))
+		}
+	}
+
 	shell := false
 	if len(rest) == 1 {
 		switch strings.ToLower(rest[0]) {

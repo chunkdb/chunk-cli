@@ -242,13 +242,11 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 				return err
 			}
 			fields = append(fields, output.Field{Key: "commit_time_ms", Value: timestamp}, output.Field{Key: "user", Value: user}, output.Field{Key: "schema_version", Value: version}, output.Field{Key: "chunks", Value: chunks}, output.Field{Key: "tag", Value: tag}, output.Field{Key: "txn", Value: txn})
-			messages, err := watchMessages(&out, items, 9)
+			trailer, err := watchTrailer(&out, items, 9)
 			if err != nil {
 				return err
 			}
-			if messages != nil {
-				fields = append(fields, output.Field{Key: "messages", Value: messages})
-			}
+			fields = append(fields, trailer...)
 			break
 		}
 		fmt.Fprintf(&out, "change revision %d time_ms %d user %s\n", revision, timestamp, userText)
@@ -298,13 +296,11 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 			}
 		}
 		fields = append(fields, output.Field{Key: "tag", Value: tag}, output.Field{Key: "txn", Value: txn}, output.Field{Key: "chunk_changes", Value: changes})
-		messages, err := watchMessages(&out, items, 10)
+		trailer, err := watchTrailer(&out, items, 10)
 		if err != nil {
 			return err
 		}
-		if messages != nil {
-			fields = append(fields, output.Field{Key: "messages", Value: messages})
-		}
+		fields = append(fields, trailer...)
 	case "catalog":
 		if len(items) < 7 || items[5].Kind != chunkclient.KindArray {
 			return errors.New("WATCH: invalid catalog event")
@@ -406,12 +402,69 @@ func printWatchEvent(w io.Writer, push chunkclient.Value, json bool, schemas map
 
 // areaFlags collects repeated --area values as decimal bounds.
 
+// watchTrailer reads the messages and txn_tables that end a change or chunks
+// push. A cross-table transaction always sends both, the messages perhaps empty.
+func watchTrailer(out *bytes.Buffer, push []chunkclient.Value, index int) (output.OrderedMap, error) {
+	if len(push) < 9 {
+		return nil, nil
+	}
+	var fields output.OrderedMap
+	messages, err := watchMessages(out, push, index)
+	if err != nil {
+		return nil, err
+	}
+	if len(messages) != 0 {
+		fields = append(fields, output.Field{Key: "messages", Value: messages})
+	}
+	var tables []chunkclient.Value
+	if len(push) > index+1 {
+		if tables, err = transactionTables(push[8], push[index+1]); err != nil {
+			return nil, fmt.Errorf("WATCH: invalid txn_tables: %w", err)
+		}
+	}
+	if push[8].Kind != chunkclient.KindNull {
+		fmt.Fprintf(out, "  txn = %s\n", push[8].Text)
+	}
+	if len(tables) != 0 {
+		list := make([]any, len(tables))
+		for i, table := range tables {
+			list[i] = output.JSONValue(table, nil)
+			fmt.Fprintf(out, "  txn table %s epoch %s\n", table.Map[0].Value.Bulk, table.Map[1].Value.Bulk)
+		}
+		fields = append(fields, output.Field{Key: "txn_tables", Value: list})
+	}
+	return fields, nil
+}
+
+// transactionTables turns the [table, epoch] pairs of a push into maps.
+func transactionTables(txn, tables chunkclient.Value) ([]chunkclient.Value, error) {
+	if tables.Kind == chunkclient.KindNull {
+		return nil, nil
+	}
+	if tables.Kind != chunkclient.KindArray || txn.Kind == chunkclient.KindNull {
+		return nil, errors.New("expected table and epoch pairs of a transaction")
+	}
+	result := make([]chunkclient.Value, len(tables.Items))
+	for i, pair := range tables.Items {
+		if pair.Kind != chunkclient.KindArray || len(pair.Items) != 2 || pair.Items[0].Kind != chunkclient.KindBulk ||
+			pair.Items[1].Kind != chunkclient.KindBulk || !chunkclient.ValidEpoch(string(pair.Items[1].Bulk)) {
+			return nil, errors.New("expected table and epoch pairs of a transaction")
+		}
+		key := func(name string) chunkclient.Value {
+			return chunkclient.Value{Kind: chunkclient.KindBulk, Bulk: []byte(name)}
+		}
+		result[i] = chunkclient.Value{Kind: chunkclient.KindMap, Map: []chunkclient.MapEntry{
+			{Key: key("table"), Value: pair.Items[0]}, {Key: key("epoch"), Value: pair.Items[1]}}}
+	}
+	return result, nil
+}
+
 func watchMessages(out *bytes.Buffer, push []chunkclient.Value, index int) ([]any, error) {
 	if len(push) <= index {
 		return nil, nil
 	}
 	messages := push[index]
-	if messages.Kind != chunkclient.KindArray || len(messages.Items) == 0 {
+	if messages.Kind != chunkclient.KindArray || len(messages.Items) == 0 && len(push) == index+1 {
 		return nil, errors.New("WATCH: invalid messages")
 	}
 	result := make([]any, 0, len(messages.Items))

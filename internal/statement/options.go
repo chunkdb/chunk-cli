@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Options are given as global flags
@@ -20,14 +21,19 @@ type Options struct {
 	// Out is a file the reply's bytes are written to (a chunk form of GET
 	// CHUNK).
 	Out string
+	// ID is the request ID of a write, a transaction or SHOW COMMIT.
+	ID string
+	// RetryID is how long a request with an ID is repeated after its outcome
+	// became unknown; zero never repeats it.
+	RetryID time.Duration
 	// NewPasswordFile holds the password of CREATE USER / ALTER USER ...
 	// PASSWORD.
 	NewPasswordFile string
 }
 
 // parseLineOptions takes the options at the start of a shell line
-// (`--json`, `--blocks`, `--in <file>`, `--in-null <n>`, `--out <file>`,
-// `--new-password-file <file>`) and returns them with the statement that
+// (`--json`, `--blocks`, `--in <file>`, `--in-null <n>`, `--id <id>`,
+// `--out <file>`, `--new-password-file <file>`) and returns them with the statement that
 // follows, unchanged.
 func parseLineOptions(line string, defaults Options) (Options, string, error) {
 	opts := defaults
@@ -41,11 +47,14 @@ func parseLineOptions(line string, defaults Options) (Options, string, error) {
 			opts.JSON = true
 		case "--blocks":
 			opts.Blocks = true
-		case "--in", "--in-null", "--out", "--new-password-file":
+		case "--in", "--in-null", "--id", "--out", "--new-password-file":
 			file, remaining, _ := strings.Cut(after, " ")
 			if file == "" {
 				if word == "--in-null" {
 					return opts, "", errors.New("--in-null needs a parameter number")
+				}
+				if word == "--id" {
+					return opts, "", errors.New("--id needs a request ID")
 				}
 				return opts, "", fmt.Errorf("%s needs a file", word)
 			}
@@ -62,6 +71,8 @@ func parseLineOptions(line string, defaults Options) (Options, string, error) {
 				if err := add(file); err != nil {
 					return opts, "", err
 				}
+			case "--id":
+				opts.ID = file
 			case "--out":
 				opts.Out = file
 			default:

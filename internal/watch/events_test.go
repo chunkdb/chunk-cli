@@ -94,12 +94,12 @@ func TestFoundationWatchNestedExtensionsAndChunkMetadata(t *testing.T) {
 	chunk := testwire.ArrayValue(testwire.IntValue("-2"), testwire.IntValue("0"), testwire.IntValue("2"), null, testwire.ArrayValue(testwire.BulkValue("meta"), null), null)
 	messages := testwire.ArrayValue(testwire.ArrayValue(testwire.BulkValue("world.updated"), testwire.BulkValue("\x00\xff")))
 	event := watchPush("change", testwire.IntValue("1"), null, testwire.IntValue("1"), testwire.ArrayValue(block), testwire.BulkValue("\x00\xff"),
-		chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: "18446744073709551615"}, testwire.ArrayValue(chunk), messages, testwire.BulkValue("future-change-field"))
+		chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: "18446744073709551615"}, testwire.ArrayValue(chunk), messages, testwire.ArrayValue(testwire.ArrayValue(testwire.BulkValue("world"), testwire.BulkValue(testwire.Epoch))), testwire.BulkValue("future-change-field"))
 	out.Reset()
 	if err := printWatchEvent(&out, event, true, schemas, fetch, metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"x":["-9007199254740992",1],"y":0,"z":2`, `"after":{"value":"726177"}`, `"chunk_changes":[{"cx":-2,"cy":0,"cz":2,"before":null,"after":{"value":"6d657461"}}]`, `"tag":"00ff","txn":"18446744073709551615"`, `"messages":[{"channel":"world.updated","message":"00ff"}]`} {
+	for _, want := range []string{`"x":["-9007199254740992",1],"y":0,"z":2`, `"after":{"value":"726177"}`, `"chunk_changes":[{"cx":-2,"cy":0,"cz":2,"before":null,"after":{"value":"6d657461"}}]`, `"tag":"00ff","txn":"18446744073709551615"`, `"messages":[{"channel":"world.updated","message":"00ff"}]`, `"txn_tables":[{"table":"world","epoch":"` + testwire.Epoch + `"}]`} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
 		}

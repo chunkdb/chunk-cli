@@ -257,11 +257,25 @@ func validateDamageList(statement string, reply Value, key string, hasTable bool
 }
 
 func ValidateRestoreTable(reply Value) error {
-	return validateReplyFields("RESTORE TABLE", reply,
+	if err := validateReplyFields("RESTORE TABLE", reply,
 		replyField{"table", KindBulk, false}, replyField{"epoch", replyEpoch, false},
 		replyField{"parent_epoch", replyEpoch, false}, replyField{"fork_revision", replyUint, false},
 		replyField{"files", replyUint, false}, replyField{"bytes", replyUint, false},
-	)
+	); err != nil {
+		return err
+	}
+	// Present when ALLOW SPLIT let a part of a cross-table transaction through.
+	if split, found := reply.Lookup("split_transactions"); found {
+		if split.Kind != KindArray {
+			return fmt.Errorf("RESTORE TABLE: invalid split_transactions")
+		}
+		for _, txn := range split.Items {
+			if !matchesReplyKind(txn, replyUint) {
+				return fmt.Errorf("RESTORE TABLE: invalid split_transactions")
+			}
+		}
+	}
+	return nil
 }
 
 func ValidatePromoteTable(reply Value) error {

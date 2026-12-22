@@ -33,7 +33,10 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 		if control := ControlOf(statement); control != NoControl {
 			return txn.control(client, control, statement, opts, stdout)
 		}
-	} else if term.Out != nil && session.Location.MemberID == "" {
+	}
+	// A request that can move to another connection follows it with CANCEL.
+	moves := session.Location.MemberID != "" || opts.RetryID > 0
+	if txn == nil && term.Out != nil && !moves {
 		defer session.CancelOnInterrupt(term.Out)()
 	}
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "BACKUP") {
@@ -42,7 +45,7 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 			if opts.Out == "" {
 				return errors.New("BACKUP STREAM needs an output file; use backup --stream <file> or --out <file> BACKUP STREAM")
 			}
-			if opts.HasIn() || opts.Blocks || opts.NewPasswordFile != "" {
+			if opts.HasIn() || opts.ID != "" || opts.Blocks || opts.NewPasswordFile != "" {
 				return errors.New("BACKUP STREAM takes an output file, connection options and --json")
 			}
 			return backup.Stream(client, stdout, opts.Out, opts.JSON)
@@ -50,6 +53,18 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	}
 
 	var parameters [][]byte
+	if opts.ID != "" {
+		if inTxn {
+			return errors.New("a write in a transaction takes no ID; give the ID to BEGIN")
+		}
+		if statement, err = withRequestID(statement, opts.ID); err != nil {
+			return err
+		}
+	}
+	idParameter, _ := write.IDParameter(statement)
+	if opts.RetryID > 0 && txn == nil && idParameter == 0 {
+		return errors.New("--retry-id repeats a write that has an ID; add --id <id>")
+	}
 	if rewritten, user, add, ok := connect.PasswordStatement(statement); ok {
 		if opts.HasIn() {
 			return errors.New("--in cannot be used with PASSWORD, whose verifier is the parameter $1")
@@ -78,6 +93,10 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 		}
 	}
 
+	if opts.ID != "" {
+		parameters = append(parameters, []byte(opts.ID))
+	}
+
 	info := read.Classify(statement)
 	defer func() {
 		if read.IsMalformedAreaReply(err) {
@@ -94,11 +113,14 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	var reply chunkclient.Value
 	var replies []chunkclient.Reply
 	send := func(client *chunkclient.Client) error {
+		if err := requireFeatures(client.Info(), statement, parameters); err != nil {
+			return err
+		}
 		readLimits, err := read.ReplyLimits(client.Info(), statement, info)
 		if err != nil {
 			return err
 		}
-		if txn == nil && term.Out != nil && session.Location.MemberID != "" {
+		if txn == nil && term.Out != nil && moves {
 			defer session.CancelOnInterrupt(term.Out)()
 		}
 		if !withSchema {
@@ -119,6 +141,8 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	}
 	if inTxn {
 		err = send(client)
+	} else if opts.RetryID > 0 && idParameter != 0 {
+		err = session.RequestByID(opts.RetryID, send)
 	} else {
 		err = session.Request(send)
 	}
@@ -173,6 +197,9 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	schema, err := info.ParseSchema(replies[0].Value, replies[1].Deadline)
 	if err != nil {
 		return err
+	}
+	if info.AreaWrite {
+		return printAreaReturning(stdout, schema, info, replies[1].Value, inTxn, opts)
 	}
 	if info.Kind == read.Returning {
 		return printReturning(stdout, schema, info, replies[1].Value, opts)

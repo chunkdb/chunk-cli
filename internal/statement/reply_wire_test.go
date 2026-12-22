@@ -488,20 +488,6 @@ func TestApplyCatalogReplyWire(t *testing.T) {
 	}
 }
 
-func TestApplyGroupRefusalWire(t *testing.T) {
-	const statement = "APPLY GROUP $1 $2"
-	const wire = "-ERR INVALID_ARGUMENT reason=invalid_argument APPLY GROUP requires commit group replication, which is not available yet\r\n"
-	first, second := testwire.WriteMigrationFile(t, "a"), testwire.WriteMigrationFile(t, "b")
-	uri, done := testwire.Script(t, []string{statement, "$1", "a", "$1", "b"}, []string{"", "", "", "", wire})
-	var out, failure bytes.Buffer
-	code := cli.Run([]string{"--uri", uri, "--json", "--in", first, "--in", "2=" + second, statement}, strings.NewReader(""), &out, &failure)
-	testwire.Wait(t, done)
-	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), `"code":"INVALID_ARGUMENT"`) ||
-		!strings.Contains(failure.String(), "APPLY GROUP requires commit group replication") {
-		t.Fatal(code, out.String(), failure.String())
-	}
-}
-
 func TestFrozenStatusWire(t *testing.T) {
 	flags := []string{"enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n"}
 	reason := "its slots' durable frontier stopped because storage failed"

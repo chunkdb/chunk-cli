@@ -94,13 +94,14 @@ func RunShell(session *connect.Session, term output.Console, stdout io.Writer, d
 
 const shellHelp = `Type one CQL statement per line; exit or quit leaves the shell.
 A line may start with --json, --blocks, --in <file>, --in <n>=<file>, --in-null <n>,
---out <file> or --new-password-file <file>.
+--id <id>, --out <file> or --new-password-file <file>.
 
 Data
   GET BLOCK, SET BLOCK, DELETE BLOCK, GET CHUNK, SET CHUNK, GET AREA [WHERE],
   GET BLOCKS, AGGREGATE CHUNK|AREA|BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES,
   SHOW TABLE STATS
-  SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH and TAG $n.
+  SET | DELETE AREA, AREA AROUND or BLOCKS [WHERE] [RETURNING], SET CHUNKS
+  SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH, TAG $n and ID $n.
   IF VERSION requires a single server address or --managed.
 Tables and migrations
   CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, CHECK TABLE, SWAP TABLES,
@@ -109,7 +110,7 @@ Tables and migrations
   MIGRATE separates steps of one unit with semicolons.
   SHOW STATUS prints frozen when a fenced table's durable slot frontier stops.
 Transactions
-  BEGIN [READ ONLY | TAG $1], COMMIT, ROLLBACK
+  BEGIN [READ ONLY | [TAG $n] [ID $n]], COMMIT, ROLLBACK, SHOW COMMIT $1
   The chunk*> prompt marks an open transaction. COMMIT publishes its writes.
   After a reconnect, chunk!> requires ROLLBACK before continuing.
 Users
@@ -118,7 +119,7 @@ Users
 Feeds
   CREATE SLOT, DROP SLOT, SHOW SLOTS [ON table] [PREFIX 'name']
   APPLY $1, APPLY CATALOG $1, SHOW APPLIED CATALOG
-  APPLY GROUP is accepted by the parser but unavailable on the server.
+  APPLY GROUP $1 [$2 ...] applies one commit, also over several tables.
   SHOW REPLICATION GROUP reports the local member's state.
   REPLICATION HELLO and REPLICATION FETCH use a dedicated single-address shell.
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
@@ -131,7 +132,7 @@ Feeds
 Server
   ALTER REPLICATION GROUP ADD MEMBER | REMOVE MEMBER needs --managed.
   PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], --out <file> BACKUP STREAM,
-  RESTORE TABLE, RELOAD TLS,
+  RESTORE TABLE [ALLOW SPLIT], RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION
   HELLO and AUTH are handled when the CLI connects. Use chunk-cli hello
   to print the greeting reply.

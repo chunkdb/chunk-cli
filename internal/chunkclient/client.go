@@ -407,7 +407,7 @@ func (c *Client) trackTransaction(requests []Request, replies []Reply) {
 			}
 		case "COMMIT", "ROLLBACK":
 			switch err := reply.Err; {
-			case err == nil, verb == "COMMIT" && (err.Code == "CONFLICT" || err.Code == "DISK_FULL" || err.Code == "OUTCOME_UNKNOWN"):
+			case err == nil, verb == "COMMIT" && (err.Code == "CONFLICT" || err.Code == "DISK_FULL" || err.Code == "OUTCOME_UNKNOWN" || err.commitEnded()):
 				c.inTransaction = false
 			case err.Code == "SYNTAX", err.Code == "RATE_LIMITED", err.AdmissionRefused():
 				// The server refused the command before taking the transaction.

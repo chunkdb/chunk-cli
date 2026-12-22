@@ -109,7 +109,7 @@ With `--managed`, the CLI treats these replies differently:
 |---|---|
 | `INVALID_ARGUMENT` with `reason=not_leader`, `stale_term` or `no_quorum` | The statement was not applied. The CLI finds the serving leader and sends it once more with the same parameters. A second refusal is reported. |
 | `INVALID_ARGUMENT reason=replication_fenced` | The group does not accept this statement. The CLI reports it without retrying. |
-| `OUTCOME_UNKNOWN`, or a connection lost before the reply | The write may have applied or may still apply. The CLI never sends it again. A one-shot command exits 5. |
+| `OUTCOME_UNKNOWN`, or a connection lost before the reply | The write may have applied or may still apply. The CLI sends it again only with [`--retry-id`](TRANSACTIONS.md#request-ids) and an ID. Otherwise a one-shot command exits 5. |
 
 After an unknown outcome, read the affected data from the serving leader before deciding whether to write again. Check the committed roster after an uncertain membership change. The [managed write example](../examples/managed-write.sh) handles these exit codes.
 
@@ -125,6 +125,7 @@ Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or A
 - `standalone` reports only the state.
 - `bootstrap_required` includes the fences and an empty voter list.
 - `bootstrapped` includes the fences, group and member IDs, genesis and roster digests, and the voters. The committed term and index appear together when log fetch or election state is available. Members with learners or election state also list `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
+- `mode` is `synchronous` when the leader also takes writes to tables, and `membership` otherwise. A synchronous member adds `durable_index`, `applied_durable_index` and, on the leader, `progress` with each member's `matched_index` and `needs_snapshot`.
 
 For peer diagnostics, open a dedicated single-address shell with verified TLS and `--channel-binding require`. A successful `REPLICATION HELLO` reserves that connection for peer traffic until it closes. Use `REPLICATION FETCH` there only when the reply advertises `log_fetch`.
 The CLI sends these two statements as raw CQL. Follow the [peer protocol](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md) to verify identity and log continuity.

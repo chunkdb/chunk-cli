@@ -100,9 +100,15 @@ func replicationPayload(kind string, revision uint64, fields []chunkclient.Value
 			}
 		case "chunks":
 			value, err = replicationChunks(kind, revision, value, json)
-		case "tag", "txn", "txn_tables":
+		case "tag":
+			value, err = replicationBytes(value, json)
+		case "txn":
 			if value.Kind != chunkclient.KindNull {
-				err = errors.New("expected null")
+				_, err = value.Uint64()
+			}
+		case "txn_tables":
+			if value.Kind != chunkclient.KindNull {
+				value.Items, err = transactionTables(fields[i-1], value)
 			}
 		case "parent_epoch":
 			if value.Kind != chunkclient.KindNull && (value.Kind != chunkclient.KindBulk || !chunkclient.ValidEpoch(string(value.Bulk))) {
@@ -299,6 +305,10 @@ func replicationSchema(push chunkclient.Value, json bool) ([]chunkclient.MapEntr
 			field.Value = replicationColumnDefaults(field.Value, metadata.chunkColumns, json)
 		case "step":
 			field.Value = steps
+		case "block_schema", "chunk_schema":
+			if field.Value, err = replicationBytes(field.Value, json); err != nil {
+				return nil, fmt.Errorf("WATCH REPLICATION: invalid %s: %w", field.Key.Bulk, err)
+			}
 		}
 		result = append(result, field)
 	}

@@ -21,7 +21,7 @@ const (
 	Describe
 	ScanIndex
 	statementScanChunks
-	// Returning is SET BLOCK or DELETE BLOCK with RETURNING.
+	// Returning is SET or DELETE with RETURNING.
 	Returning
 )
 
@@ -29,7 +29,10 @@ type Info struct {
 	Kind  statementKind
 	Table string
 	// Columns are the names after COLUMNS.
-	Columns                 []string
+	Columns []string
+	// AreaWrite is a Returning over AREA or BLOCKS, which reports counts and
+	// versions instead of one chunk version.
+	AreaWrite               bool
 	withVersion, withSchema bool
 	pointCount              int
 	lookupLimit             uint64
@@ -59,7 +62,7 @@ func Classify(statement string) Info {
 		}
 		return ""
 	}
-	if (keyword(0) == "SET" || keyword(0) == "DELETE") && keyword(1) == "BLOCK" {
+	if (keyword(0) == "SET" || keyword(0) == "DELETE") && (keyword(1) == "BLOCK" || keyword(1) == "AREA" || keyword(1) == "BLOCKS") {
 		for _, token := range tokens[2:] {
 			for at := 0; at+len("RETURNING") <= len(token); at++ {
 				if strings.EqualFold(token[at:at+len("RETURNING")], "RETURNING") {
@@ -262,12 +265,14 @@ func readColumnNames(tokens []string) ([]string, bool) {
 	return names, true
 }
 
-// classifyReturning recognizes SET BLOCK and DELETE BLOCK with RETURNING,
+// classifyReturning recognizes block and area writes with RETURNING,
 // whose rows are decoded by the table's columns.
 func classifyReturning(tokens []string) Info {
-	// TAG follows the reply-shaping clauses and takes one binary parameter.
-	if end := len(tokens) - 3; end > 5 && cql.TokenIs(tokens, end, "TAG") && tokens[end+1] == "$" {
-		tokens = tokens[:end]
+	// TAG and ID follow the reply-shaping clauses and take one binary parameter.
+	for _, clause := range []string{"ID", "TAG"} {
+		if end := len(tokens) - 3; end > 5 && cql.TokenIs(tokens, end, clause) && tokens[end+1] == "$" {
+			tokens = tokens[:end]
+		}
 	}
 	// PUBLISH follows RETURNING. A column named publish is still a column.
 	for i := len(tokens) - 3; i > 5; i-- {
@@ -287,7 +292,8 @@ func classifyReturning(tokens []string) Info {
 		target = "FROM"
 	}
 	table := -1
-	for i := 4; i < 6 && i < len(tokens); i++ {
+	area := keyword(1) != "BLOCK"
+	for i := 4; (area || i < 6) && i < len(tokens); i++ {
 		if keyword(i) == target {
 			table = i + 1
 			break
@@ -304,7 +310,7 @@ func classifyReturning(tokens []string) Info {
 		if strings.EqualFold(rest[0], "OLD") || strings.EqualFold(rest[0], "NEW") {
 			rest = rest[1:]
 		}
-		info := Info{Kind: Returning, Table: tokens[table]}
+		info := Info{Kind: Returning, Table: tokens[table], AreaWrite: area}
 		if len(rest) == 1 && rest[0] == "*" {
 			return info
 		}

@@ -113,6 +113,18 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 	fs.BoolVar(&opts.Statement.Blocks, "blocks", false, "print the values of every present block of a chunk")
 	fs.Func("in", "send the file as parameter $1, or n=file as parameter $n; repeat for more", opts.Statement.AddIn)
 	fs.Func("in-null", "send NULL as parameter $n; repeat for more", opts.Statement.AddInNull)
+	fs.Func("id", "request ID of a write, a transaction file or SHOW COMMIT", func(id string) error {
+		opts.Statement.ID = id
+		return write.CheckID([]byte(id))
+	})
+	fs.Func("retry-id", "repeat a request with an ID for this long after its outcome became unknown", func(text string) error {
+		limit, err := time.ParseDuration(text)
+		if err == nil && limit <= 0 {
+			err = errors.New("the duration must be positive")
+		}
+		opts.Statement.RetryID = limit
+		return err
+	})
 	fs.StringVar(&opts.Statement.Out, "out", "", "write the reply's bytes to the file")
 	fs.StringVar(&opts.Statement.NewPasswordFile, "new-password-file", "", "the password of CREATE USER / ALTER USER ... PASSWORD")
 

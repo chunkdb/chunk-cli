@@ -9,6 +9,7 @@ import (
 const (
 	versionGuard = "IF VERSION"
 	showGroup    = "SHOW REPLICATION GROUP"
+	showCommit   = "SHOW COMMIT"
 )
 
 // routingPrefix recognizes a table or node-local command from the statement
@@ -22,9 +23,9 @@ func routingPrefix(statement string) (table, local string) {
 	}
 	var clause string
 	switch {
-	case equal(verb, "SET") && (equal(second, "BLOCK") || equal(second, "CHUNK")):
+	case equal(verb, "SET") && (equal(second, "BLOCK") || equal(second, "CHUNK") || cql.AreaWrite(statement)):
 		clause = "IN"
-	case equal(verb, "DELETE") && equal(second, "BLOCK"),
+	case equal(verb, "DELETE") && (equal(second, "BLOCK") || cql.AreaWrite(statement)),
 		equal(verb, "GET"), equal(verb, "AGGREGATE"),
 		equal(verb, "SCAN") && equal(second, "CHUNKS"):
 		clause = "FROM"
@@ -59,6 +60,8 @@ func routingPrefix(statement string) (table, local string) {
 		return "", verb
 	case equal(verb, "SHOW") && equal(second, "APPLIED"):
 		return "", "SHOW APPLIED CATALOG"
+	case equal(verb, "SHOW") && equal(second, "COMMIT"):
+		return "", showCommit
 	case equal(verb, "SHOW") && equal(second, "REPLICATION"):
 		return "", showGroup
 	case equal(verb, "SHOW") && (equal(second, "CONNECTIONS") || equal(second, "STATUS") || equal(second, "METRICS")):
