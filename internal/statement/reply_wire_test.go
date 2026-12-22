@@ -22,7 +22,7 @@ func TestReplicationGroupWire(t *testing.T) {
 	checkAdminReply(t, statement, testwire.Map("state", b("standalone")), "state = standalone", `"state":"standalone"`)
 	checkAdminReply(t, statement, testwire.Map("state", b("bootstrap_required"), "writes_fenced", "#t\r\n",
 		"elections_fenced", "#t\r\n", "voters", "*0\r\n"), "state = bootstrap_required", `"voters":[]`)
-	voter := testwire.Map("member_id", b("a"), "endpoint", b("a.example:4242"), "peer_user", b("peer_a"))
+	voter := testwire.Map("member_id", b("a"), "endpoint", b("chunks://a.example:4242/"), "peer_user", b("peer_a"))
 	fields := []string{"state", b("bootstrapped"), "writes_fenced", "#t\r\n", "elections_fenced", "#t\r\n", "group_id", b(testwire.Epoch),
 		"member_id", b("a"), "genesis", b(strings.Repeat("b", 64)), "roster_digest", b(strings.Repeat("c", 64)), "voters", "*1\r\n" + voter}
 	checkAdminReply(t, statement, testwire.Map(fields...), "member_id = a", `"peer_user":"peer_a"`)
@@ -485,20 +485,6 @@ func TestApplyCatalogReplyWire(t *testing.T) {
 			tc.failure != "" && (code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), tc.failure)) {
 			t.Fatal(tc.statement, code, out.String(), failure.String())
 		}
-	}
-}
-
-func TestApplyGroupRefusalWire(t *testing.T) {
-	const statement = "APPLY GROUP $1 $2"
-	const wire = "-ERR INVALID_ARGUMENT reason=invalid_argument APPLY GROUP requires commit group replication, which is not available yet\r\n"
-	first, second := testwire.WriteMigrationFile(t, "a"), testwire.WriteMigrationFile(t, "b")
-	uri, done := testwire.Script(t, []string{statement, "$1", "a", "$1", "b"}, []string{"", "", "", "", wire})
-	var out, failure bytes.Buffer
-	code := cli.Run([]string{"--uri", uri, "--json", "--in", first, "--in", "2=" + second, statement}, strings.NewReader(""), &out, &failure)
-	testwire.Wait(t, done)
-	if code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), `"code":"INVALID_ARGUMENT"`) ||
-		!strings.Contains(failure.String(), "APPLY GROUP requires commit group replication") {
-		t.Fatal(code, out.String(), failure.String())
 	}
 }
 

@@ -92,6 +92,20 @@ func (e *ServerError) AdmissionRefused() bool {
 		e.Code == "BUSY" && e.Keys["reason"] == "user_admission_memory"
 }
 
+// commitEnded reports refusals that only a COMMIT that already took the
+// transaction can answer. They end it without writing.
+func (e *ServerError) commitEnded() bool {
+	switch e.Keys["reason"] {
+	case "id_reused", "id_transcript", "id_result_too_large", "archive_enabled":
+		return e.Code == "INVALID_ARGUMENT"
+	case "feature_disabled":
+		return e.Code == "INVALID_ARGUMENT" && e.Keys["feature"] == "commit_groups"
+	case "transaction_recovery":
+		return e.Code == "INTERNAL"
+	}
+	return false
+}
+
 // ClosesConnection reports terminal server errors from the wire contract.
 // The same error code can also occur on a usable connection.
 func (e *ServerError) ClosesConnection() bool {

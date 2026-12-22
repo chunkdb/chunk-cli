@@ -17,17 +17,27 @@ import (
 )
 
 // Execute sends one statement and prints its reply. A nil transaction denotes a one-shot statement.
-func Execute(client *chunkclient.Client, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) (err error) {
+func Execute(client *chunkclient.Client, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) error {
+	return ExecuteSession(&connect.Session{Client: client}, txn, statement, opts, stdout, term)
+}
+
+func ExecuteSession(session *connect.Session, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) (err error) {
+	client := session.Client
 	tokens := strings.Fields(statement)
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "WATCH") {
 		return errors.New("WATCH streams use chunk-cli watch <table> or chunk-cli watch --catalog, outside the shell")
 	}
 	inTxn := txn != nil && txn.open
 	if txn != nil {
-		defer func() { err = txn.ended(client, statement, err) }()
+		defer func() { err = txn.ended(session.Client, statement, err) }()
 		if control := ControlOf(statement); control != NoControl {
 			return txn.control(client, control, statement, opts, stdout)
 		}
+	}
+	// A request that can move to another connection follows it with CANCEL.
+	moves := session.Location.MemberID != "" || opts.RetryID > 0
+	if txn == nil && term.Out != nil && !moves {
+		defer session.CancelOnInterrupt(term.Out)()
 	}
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "BACKUP") {
 		words := cql.ReplyTokens(statement)
@@ -35,7 +45,7 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 			if opts.Out == "" {
 				return errors.New("BACKUP STREAM needs an output file; use backup --stream <file> or --out <file> BACKUP STREAM")
 			}
-			if opts.HasIn() || opts.Blocks || opts.NewPasswordFile != "" {
+			if opts.HasIn() || opts.ID != "" || opts.Blocks || opts.NewPasswordFile != "" {
 				return errors.New("BACKUP STREAM takes an output file, connection options and --json")
 			}
 			return backup.Stream(client, stdout, opts.Out, opts.JSON)
@@ -43,6 +53,18 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 	}
 
 	var parameters [][]byte
+	if opts.ID != "" {
+		if inTxn {
+			return errors.New("a write in a transaction takes no ID; give the ID to BEGIN")
+		}
+		if statement, err = withRequestID(statement, opts.ID); err != nil {
+			return err
+		}
+	}
+	idParameter, _ := write.IDParameter(statement)
+	if opts.RetryID > 0 && txn == nil && idParameter == 0 {
+		return errors.New("--retry-id repeats a write that has an ID; add --id <id>")
+	}
 	if rewritten, user, add, ok := connect.PasswordStatement(statement); ok {
 		if opts.HasIn() {
 			return errors.New("--in cannot be used with PASSWORD, whose verifier is the parameter $1")
@@ -71,24 +93,63 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 		}
 	}
 
+	if opts.ID != "" {
+		parameters = append(parameters, []byte(opts.ID))
+	}
+
 	info := read.Classify(statement)
 	defer func() {
 		if read.IsMalformedAreaReply(err) {
-			client.RejectReply(err)
+			session.RejectReply(err)
 			if txn != nil {
 				txn.open = false
 			}
 		}
 	}()
-	readLimits, err := read.ReplyLimits(client.Info(), statement, info)
+	// Snapshot parameters once. Recheck negotiated limits on a new leader
+	// and only retry a refusal of the statement itself, never of DESCRIBE
+	// alongside a successful write with RETURNING.
+	withSchema := opts.Out == "" && info.Kind != read.Other && info.Kind != read.Describe && info.Kind != read.ScanIndex
+	var reply chunkclient.Value
+	var replies []chunkclient.Reply
+	send := func(client *chunkclient.Client) error {
+		if err := requireFeatures(client.Info(), statement, parameters); err != nil {
+			return err
+		}
+		readLimits, err := read.ReplyLimits(client.Info(), statement, info)
+		if err != nil {
+			return err
+		}
+		if txn == nil && term.Out != nil && moves {
+			defer session.CancelOnInterrupt(term.Out)()
+		}
+		if !withSchema {
+			reply, err = limitedStatement(client, statement, readLimits, parameters)
+			return err
+		}
+		replies, err = client.Pipeline([]chunkclient.Request{
+			{Statement: "DESCRIBE " + info.Table},
+			{Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
+		})
+		if err != nil {
+			return err
+		}
+		if replies[1].Err != nil {
+			return replies[1].Err
+		}
+		return nil
+	}
+	if inTxn {
+		err = send(client)
+	} else if opts.RetryID > 0 && idParameter != 0 {
+		err = session.RequestByID(opts.RetryID, send)
+	} else {
+		err = session.Request(send)
+	}
 	if err != nil {
 		return err
 	}
 	if opts.Out != "" {
-		reply, err := limitedStatement(client, statement, readLimits, parameters)
-		if err != nil {
-			return err
-		}
 		if reply.Kind != chunkclient.KindBulk {
 			return fmt.Errorf("--out needs a reply of bytes (such as GET CHUNK), got a %s", reply.Kind)
 		}
@@ -105,11 +166,7 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 		return err
 	}
 
-	if info.Kind == read.Other || info.Kind == read.Describe || info.Kind == read.ScanIndex {
-		reply, err := limitedStatement(client, statement, readLimits, parameters)
-		if err != nil {
-			return err
-		}
+	if !withSchema {
 		if err := validateStatementReply(statement, tokens, info, reply, inTxn); err != nil {
 			return err
 		}
@@ -134,25 +191,15 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 		return output.PrintReply(stdout, reply, opts.JSON)
 	}
 
-	// A read whose reply is decoded by the table's columns: the schema is
-	// read in the same round trip, just before the statement (also inside a
-	// transaction, which runs DESCRIBE).
-	replies, err := client.Pipeline([]chunkclient.Request{
-		{Statement: "DESCRIBE " + info.Table},
-		{Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
-	})
-	if err != nil {
-		return err
-	}
-	if replies[1].Err != nil {
-		return replies[1].Err
-	}
 	if replies[0].Err != nil {
 		return fmt.Errorf("DESCRIBE %s: %w", info.Table, replies[0].Err)
 	}
 	schema, err := info.ParseSchema(replies[0].Value, replies[1].Deadline)
 	if err != nil {
 		return err
+	}
+	if info.AreaWrite {
+		return printAreaReturning(stdout, schema, info, replies[1].Value, inTxn, opts)
 	}
 	if info.Kind == read.Returning {
 		return printReturning(stdout, schema, info, replies[1].Value, opts)

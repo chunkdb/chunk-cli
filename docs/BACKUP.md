@@ -30,6 +30,12 @@ The backup includes table schemas, users and named migration history.
 2. Restore one table of the copy while the server keeps serving with `RESTORE TABLE`, or restore the whole copy offline with the server's `chunkdb_restore` tool. See [online restore](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/backup-and-restore.md).
 Restored tables receive fresh identities, so existing feed consumers need new positions.
 
+A table can hold a part of a transaction that also changed other tables. RESTORE TABLE then reports `INVALID_ARGUMENT reason=split_transactions`. Restore the whole backup, or add `ALLOW SPLIT` to accept the part. The reply lists the transaction IDs as `split_transactions`.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "RESTORE TABLE world FROM 'snapshot' AS world_restored ALLOW SPLIT"
+```
+
 ## Save a remote backup
 
 `backup --stream <file>` saves the full catalog to a file on the CLI's filesystem. It uses the same table cuts as BACKUP TO and works without a configured backup directory on the server.

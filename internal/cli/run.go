@@ -51,6 +51,17 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	if opts.Statement.ID != "" || opts.Statement.RetryID > 0 {
+		switch command := strings.ToLower(rest[0]); command {
+		case "shell":
+			if opts.Statement.ID != "" {
+				return fail(errors.New("in the shell, put --id <id> before the statement; an ID belongs to one request"))
+			}
+		case "watch", "migrate", "migrations", "hello", "group", "backup":
+			return fail(fmt.Errorf("%s takes no --id or --retry-id", command))
+		}
+	}
+
 	shell := false
 	if len(rest) == 1 {
 		switch strings.ToLower(rest[0]) {
@@ -114,6 +125,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	query := strings.Join(rest, " ")
+	group := strings.EqualFold(query, "group") || opts.Managed && strings.EqualFold(strings.Join(strings.Fields(query), " "), "SHOW REPLICATION GROUP")
+	if group {
+		if opts.Statement.HasIn() || opts.Statement.Out != "" || opts.Statement.Blocks || opts.Statement.NewPasswordFile != "" {
+			return fail(errors.New("group takes connection options and --json"))
+		}
+		opts.Managed = true
+	}
 	if len(rest) > 1 && strings.EqualFold(rest[0], "backup") && rest[1] == "--stream" {
 		if len(rest) != 3 || rest[2] == "" || opts.Statement.Out != "" {
 			return fail(errors.New("usage: chunk-cli [options] backup --stream <file>"))
@@ -134,35 +152,43 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if group {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		reply, err := target.InspectGroup(ctx, login)
+		if err == nil {
+			err = output.PrintReply(stdout, reply, opts.Statement.JSON)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	client, endpoint, err := target.OpenCommand(login)
 	if err != nil {
 		return fail(err)
 	}
-	if shell {
-		return statement.RunShell(client, term, stdout, opts.Statement, target, login)
-	}
+	session := &connect.Session{Client: client, Target: target, Login: login, Location: endpoint}
 	defer func() {
-		_ = client.Close()
+		_ = session.Close()
 	}()
+	if shell {
+		return statement.RunShell(session, term, stdout, opts.Statement)
+	}
 
 	if opts.HelloReply != nil {
 		err = connect.PrintHelloReply(stdout, *opts.HelloReply, opts.Statement.JSON)
 	} else if migrations != nil {
-		err = statement.RunMigrations(client, migrations, stdout, opts.Statement.JSON)
+		err = statement.RunMigrations(session, migrations, stdout, opts.Statement.JSON)
 	} else if strings.EqualFold(rest[0], "migrations") {
-		err = statement.ListMigrations(client, stdout, opts.Statement)
+		err = statement.ListMigrations(session, stdout, opts.Statement)
 	} else {
-		stop := connect.CancelOnInterrupt(client, func() (*chunkclient.Client, error) {
-			// Connection IDs are process-local.
-			return connect.Dial(context.Background(), opts.Options, endpoint.URI, login)
-		}, stderr)
-		err = statement.Execute(client, nil, query, opts.Statement, stdout, term)
-		stop()
+		err = statement.ExecuteSession(session, nil, query, opts.Statement, stdout, term)
 	}
 	if err != nil {
 		exit := fail(err)
-		if target.Multi() && connect.NeedsRediscovery(client, err) {
-			_ = client.Close()
+		if target.NeedsRediscovery(session.Client, err) {
+			_ = session.Close()
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
 			target.Rediscover(ctx, login)

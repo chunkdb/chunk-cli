@@ -658,3 +658,49 @@ func TestCLIWorldExample(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedWriteExample(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(t.TempDir(), "chunk-cli")
+	build := exec.Command("go", "build", "-o", binary, "./cmd/chunk-cli")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build example CLI: %v\n%s", err, out)
+	}
+	const write, read = "SET BLOCK 0 0 IN world_cli kind = 1", "GET BLOCK 0 0 FROM world_cli"
+	hello, b := testwire.GroupHello, testwire.Bulk
+	voter := testwire.Map("member_id", b("a"), "endpoint", b("chunks://a.example:4242/"), "peer_user", b("peer_a"))
+	group := testwire.Map(append(testwire.GroupFields("a", "leader", "a", 1), "voters", "*1\r\n"+voter)...)
+	describe := strings.Replace(testwire.Describe(testwire.Epoch, 1, testwire.Column("kind", "u8", 1), 1, 2), b("world"), b("world_cli"), 1)
+	for _, tc := range []struct {
+		reply string
+		code  int
+	}{{":7\r\n", 0}, {"-ERR OUTCOME_UNKNOWN stage=replication_quorum reason=quorum_timeout uncertain\r\n", 5}} {
+		first, firstDone := testwire.ServeExchanges(t, [][]testwire.Exchange{
+			{hello("a", "leader", "a", 1), {Command: "SHOW REPLICATION GROUP", Reply: group}, {}},
+			{hello("a", "leader", "a", 1), {Command: write, Reply: "-ERR INVALID_ARGUMENT reason=not_leader leader_id=b leader_endpoint=chunks://b.example:4242/ refused\r\n"}, {}},
+			{hello("a", "follower", "b", 2), {}},
+			{hello("a", "follower", "b", 2), {}},
+		})
+		second, secondDone := testwire.ServeExchanges(t, [][]testwire.Exchange{
+			{hello("b", "follower", "a", 1), {}},
+			{hello("b", "follower", "a", 1), {}},
+			{hello("b", "leader", "b", 2), {Command: write, Reply: tc.reply}, {}},
+			{hello("b", "leader", "b", 2), {Command: "DESCRIBE world_cli", Reply: describe}, {Command: read, Reply: "*1\r\n:1\r\n"}, {}},
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		command := exec.CommandContext(ctx, "bash", filepath.Join(root, "examples", "managed-write.sh"))
+		command.Env = append(os.Environ(), "CHUNKDB_URI="+testwire.MultiURI(first, second), "CHUNKCLI_BIN="+binary)
+		out, err := command.CombinedOutput()
+		cancel()
+		if code := command.ProcessState.ExitCode(); code != tc.code || !strings.Contains(string(out), "kind = 1") ||
+			strings.Contains(string(out), "outcome is unknown") != (code == 5) {
+			t.Fatalf("managed write example: %v\n%s", err, out)
+		}
+		testwire.Wait(t, firstDone)
+		testwire.Wait(t, secondDone)
+	}
+}

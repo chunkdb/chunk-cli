@@ -31,6 +31,7 @@ var chunkWritePrefix = regexp.MustCompile(`(?i)^[ \t]*SET[ \t]+CHUNK\b`)
 
 func rawChunkShapeOf(statement string) (rawChunkShape, bool) {
 	fullStatement := statement
+	statement = withoutID(statement)
 	if _, offset := writeTagParameter(statement); offset != 0 {
 		statement = statement[:offset]
 	}
@@ -108,7 +109,64 @@ func rawChunkShapeOf(statement string) (rawChunkShape, bool) {
 	return bad()
 }
 
-func readChunkImport(client *chunkclient.Client, table, file string, columns ...string) ([]byte, error) {
+// chunkListForms returns the table and the form parameters of SET CHUNKS.
+func chunkListForms(statement string) (table string, forms map[int]bool, ok bool) {
+	if _, offset := writeTagParameter(statement); offset != 0 {
+		statement = statement[:offset]
+	}
+	tokens := cql.ReplyTokens(statement)
+	if len(tokens) < 5 || !cql.TokenIs(tokens, 0, "SET") || !cql.TokenIs(tokens, 1, "CHUNKS") || !cql.TokenIs(tokens, 2, "IN") {
+		return "", nil, false
+	}
+	forms = map[int]bool{}
+	for i := 4; ; i++ {
+		if !cql.TokenIs(tokens, i, "(") {
+			return "", nil, false
+		}
+		i++
+		first := i
+		for i < len(tokens) {
+			if _, err := strconv.ParseInt(tokens[i], 10, 64); err != nil {
+				break
+			}
+			i++
+		}
+		if dims := i - first; dims != 2 && dims != 3 || !cql.TokenIs(tokens, i, "$") || i+1 >= len(tokens) {
+			return "", nil, false
+		}
+		index, err := strconv.ParseUint(tokens[i+1], 10, 16)
+		if err != nil || index == 0 || forms[int(index)] {
+			return "", nil, false
+		}
+		forms[int(index)] = true
+		i += 2
+		if cql.TokenIs(tokens, i, "IF") {
+			if cql.TokenIs(tokens, i+1, "ABSENT") {
+				i += 2
+			} else if cql.TokenIs(tokens, i+1, "VERSION") {
+				i += 3
+			}
+		}
+		if !cql.TokenIs(tokens, i, ")") {
+			return "", nil, false
+		}
+		if i++; i == len(tokens) {
+			return tokens[3], forms, true
+		}
+		if tokens[i] != "," {
+			return "", nil, false
+		}
+	}
+}
+
+// chunkImport checks chunk forms against one description of their table.
+type chunkImport struct {
+	schema  *chunkclient.Schema
+	limit   uint64
+	columns []string
+}
+
+func newChunkImport(client *chunkclient.Client, table string, columns ...string) (*chunkImport, error) {
 	schema, err := client.Describe(table)
 	if err != nil {
 		return nil, err
@@ -117,6 +175,11 @@ func readChunkImport(client *chunkclient.Client, table, file string, columns ...
 	if err != nil {
 		return nil, err
 	}
+	return &chunkImport{schema, limit, columns}, nil
+}
+
+func (c *chunkImport) read(file string) ([]byte, error) {
+	limit := c.limit
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
@@ -135,7 +198,7 @@ func readChunkImport(client *chunkclient.Client, table, file string, columns ...
 	if uint64(len(data)) > limit {
 		return nil, fmt.Errorf("SET CHUNK: form exceeds schema size bound %d bytes", limit)
 	}
-	if err := chunkclient.ValidateSectionedChunkMutation(schema, columns, data); err != nil {
+	if err := chunkclient.ValidateSectionedChunkMutation(c.schema, c.columns, data); err != nil {
 		return nil, err
 	}
 	return data, nil

@@ -7,13 +7,20 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 ## Unreleased
 
 ### Added
-- Prompt for passwords without echo on native Windows consoles. Display managed replication state at login and validate `SHOW REPLICATION GROUP` replies.
+- Update or delete blocks over AREA, AREA AROUND and BLOCKS and replace several chunks with SET CHUNKS. Print chunk and block counts, chunk versions and typed RETURNING rows, and check every chunk form before sending.
+- Give a write, a transaction or a transaction file a request ID with `--id`, look its result up with SHOW COMMIT, and repeat it after an unknown outcome with `--retry-id <duration>`. The CLI still never repeats a write by default.
+- Apply commits over several tables with APPLY GROUP, and schema, collect and compact pushes with APPLY. Print `split_transactions` of RESTORE TABLE ... ALLOW SPLIT and the mode, durable positions and member progress of SHOW REPLICATION GROUP.
+- Inspect managed replication groups with `group` and use `--managed` to route statements and watches to the serving leader. Reconnect after elections, send a statement refused for leadership once more to the new leader, and never resend a write whose outcome is unknown. Part of chunkdb/chunkdb#155.
+- Prompt for passwords without echo on native Windows consoles. Display managed replication state at login and validate `SHOW REPLICATION GROUP` replies, including learners and pending voters.
 - Print the accepted greeting with `hello`, take binary HELLO tags with `--default-tag-file`, and send NULL parameter frames with `--in-null <n>`. Part of chunkdb/chunkdb#151.
 - Print typed rows and cursors for GET BLOCKS WHERE by value, including full-width pages. Reject duplicate page keys and accept trailing row extensions. Support ALLOW SCAN and the boolean HELLO option for large rectangular lookups. Route index statements by their named table and display index definitions and build progress. Part of chunkdb/chunkdb#151.
 - Join a durable slot as a member with `watch --member`, print the assignment, qualify ACKs by generation and reuse the returned connection to refresh projections and rejoin after rebalance. Part of chunkdb/chunkdb#151.
 
 ### Changed
-- Keep the transaction prompt after a refused COMMIT or ROLLBACK. Require one endpoint for `IF VERSION` and reject unexpected extra columns on unprojected GET BLOCK reads.
+- Print the transaction and table versions of a COMMIT that wrote several tables. Earlier builds reported such a commit as an error.
+- Print `txn` and `txn_tables` of commits over several tables in change, chunks and replication events, and accept tags in replication events.
+- Refuse area writes, request IDs, APPLY GROUP, maintenance pushes and ALTER REPLICATION GROUP before sending when the server does not report the feature.
+- Keep the transaction prompt after a refused COMMIT or ROLLBACK. Require one endpoint or `--managed` for `IF VERSION` and reject unexpected extra columns on unprojected GET BLOCK reads.
 - Check projected watch layouts and manual slot positions before streaming, preserve pending slot resyncs and stop on uncovered area replacements. Continue watching after an area or ACK admission refusal and bound the schema history kept in memory.
 - Report the v2 module version in help and version output, with `2.0.0-dev` for development builds.
 - Organize CLI code and tests by command subject and share a fixture for tests that start a server. Part of chunkdb/chunkdb#151.

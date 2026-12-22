@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 	"github.com/chunkdb/chunk-cli/v2/internal/connect"
 	"github.com/chunkdb/chunk-cli/v2/internal/output"
+	"github.com/chunkdb/chunk-cli/v2/internal/write"
 )
 
 // transactionStatements snapshots the input before any request is sent.
@@ -59,8 +61,11 @@ func parseTransactionFile(source []byte) (string, []string, error) {
 }
 
 func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options, noRetry bool, args []string, term output.Console, stdout io.Writer) error {
+	if opts.RetryID > 0 && (opts.ID == "" || noRetry) {
+		return errors.New("--retry-id repeats a transaction that has an ID; add --id <id> and leave --no-retry out")
+	}
 	if opts.Out != "" || opts.NewPasswordFile != "" || opts.Blocks {
-		return errors.New("transaction supports --json and --in; --out, --blocks and password options do not apply")
+		return errors.New("transaction supports --json, --id and --in; --out, --blocks and password options do not apply")
 	}
 	if len(opts.inMore) > 0 {
 		return errors.New("transaction supports --json and --in <file>; numbered --in does not apply")
@@ -88,6 +93,15 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 	if err != nil {
 		return err
 	}
+	if opts.ID != "" {
+		if begin != "BEGIN" {
+			return errors.New("--id does not apply to BEGIN READ ONLY, which commits nothing")
+		}
+		if err := write.CheckID([]byte(opts.ID)); err != nil {
+			return fmt.Errorf("--id: %w", err)
+		}
+	}
+	unit := transactionUnit{begin, statements, opts, term}
 	target, err := connect.NewTarget(conn, statements...)
 	if err != nil {
 		return err
@@ -100,26 +114,33 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 	if noRetry {
 		limit = 0
 	}
+	var refusal error
 	for attempt := 0; ; attempt++ {
-		var output bytes.Buffer
-		client, _, err := target.Open(ctx, login)
+		var output transactionOutput
+		client, location, err := target.Open(ctx, login)
 		if err == nil {
-			err = connect.Call(ctx, client, func() error {
-				txn := &Transaction{}
-				statementOpts := Options{JSON: opts.JSON}
-				if err := txn.control(client, Begin, begin, statementOpts, &output); err != nil {
-					return err
-				}
-				for _, statement := range statements {
-					if err := Execute(client, txn, statement, statementOpts, &output, term); err != nil {
-						return err
-					}
-				}
-				return txn.control(client, Commit, "COMMIT", statementOpts, &output)
-			})
+			info, started := client.Info(), time.Now()
+			err = connect.Call(ctx, client, func() error { return unit.run(client, false, &output) })
 			// Closing discards any open transaction before the next attempt.
 			_ = client.Close()
-			if target.Multi() && connect.NeedsRediscovery(client, err) {
+			if opts.RetryID > 0 && ctx.Err() == nil && connect.UnknownOutcome(err) {
+				err = unit.repeat(ctx, target, login, connect.Repeat{Origin: location, Cause: err, Started: started,
+					For: opts.RetryID, Window: info.Limits["request_id_window_ms"], Settles: connect.ReusedID}, &output)
+				if err != nil {
+					return err
+				}
+				return output.print(stdout)
+			}
+			// A leadership refusal leaves the whole transaction unapplied, so
+			// it can run once more on the leader. The next Open finds it.
+			if refusal == nil && attempt < limit && target.NoteLeaderRefusal(err) {
+				refusal = err
+				if err := connect.RetryPause(ctx, attempt); err != nil {
+					return err
+				}
+				continue
+			}
+			if target.NeedsRediscovery(client, err) {
 				target.Rediscover(ctx, login)
 				return err
 			}
@@ -128,8 +149,7 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 			return ctx.Err()
 		}
 		if err == nil {
-			_, err = io.Copy(stdout, &output)
-			return err
+			return output.print(stdout)
 		}
 		var unavailable *connect.DiscoveryError
 		if attempt < limit && errors.As(err, &unavailable) {
@@ -137,6 +157,9 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 				return err
 			}
 			continue
+		}
+		if refusal != nil && unavailable != nil {
+			return fmt.Errorf("leader discovery failed (%v): %w", unavailable, refusal)
 		}
 		// A reread error repeats on the same statements, and a lost
 		// connection may have committed: neither is run again.
@@ -153,4 +176,69 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 			return err
 		}
 	}
+}
+
+// transactionUnit is a transaction file ready to run on any connection.
+type transactionUnit struct {
+	begin      string
+	statements []string
+	opts       Options
+	term       output.Console
+}
+
+// transactionOutput keeps the reply of COMMIT apart from the statements'.
+type transactionOutput struct{ replies, commit bytes.Buffer }
+
+func (o *transactionOutput) print(w io.Writer) error {
+	_, err := io.WriteString(w, o.replies.String()+o.commit.String())
+	return err
+}
+
+// run sends the whole transaction. With committed set, an earlier commit holds
+// its ID: statements then only have to be the same, so the errors the server
+// answers to them are left to COMMIT, which returns the first result.
+func (u transactionUnit) run(client *chunkclient.Client, committed bool, out *transactionOutput) error {
+	txn := &Transaction{}
+	opts := Options{JSON: u.opts.JSON}
+	begin := opts
+	begin.ID = u.opts.ID
+	if err := txn.control(client, Begin, u.begin, begin, &out.replies); err != nil {
+		return err
+	}
+	for _, statement := range u.statements {
+		err := Execute(client, txn, statement, opts, &out.replies, u.term)
+		var server *chunkclient.ServerError
+		if err != nil && !(committed && errors.As(err, &server) && client.InTransaction()) {
+			return err
+		}
+	}
+	return txn.control(client, Commit, "COMMIT", opts, &out.commit)
+}
+
+// repeat settles a transaction with an ID whose outcome is unknown. SHOW
+// COMMIT tells whether it applied. If it did, the file runs again only to have
+// COMMIT compare it, and the replies of the run that applied are kept.
+func (u transactionUnit) repeat(ctx context.Context, target connect.Target, login chunkclient.Login, r connect.Repeat, out *transactionOutput) error {
+	return target.RepeatByID(ctx, login, r, func(client *chunkclient.Client, _ connect.PrimaryLocation) error {
+		defer func() { _ = client.Close() }()
+		return connect.Call(ctx, client, func() error {
+			known, err := client.Do("SHOW COMMIT $1", []byte(u.opts.ID))
+			if err == nil {
+				err = chunkclient.ValidateShowCommit(known)
+			}
+			if err != nil {
+				return err
+			}
+			committed := known.Kind != chunkclient.KindNull
+			var again transactionOutput
+			err = u.run(client, committed, &again)
+			if !committed && (err == nil || connect.UnknownOutcome(err)) {
+				out.replies = again.replies
+			}
+			if err == nil {
+				out.commit = again.commit
+			}
+			return err
+		})
+	})
 }

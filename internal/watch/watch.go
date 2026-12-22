@@ -54,6 +54,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		return err
 	}
 	endpoint := target.FirstEndpoint()
+	primary := connect.PrimaryLocation{URI: endpoint}
 	login, err := connect.Login(opts, endpoint, term)
 	if err != nil {
 		return err
@@ -61,7 +62,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	var projectedIDs []uint32
 	var projectionEpoch string
 	setup := watchSetup{
-		dial:     func() (*chunkclient.Client, error) { return connect.Dial(ctx, opts, endpoint, login) },
+		dial:     func() (*chunkclient.Client, error) { return target.DialRelated(ctx, primary, login) },
 		schemas:  map[watchSchemaKey][]chunkclient.Column{},
 		metadata: map[watchSchemaKey]watchSchemaMetadata{},
 	}
@@ -135,7 +136,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	}
 	// Replication carries parameter bytes and needs no schema lookup.
 	needsSchema := !watch.catalog && !watch.replication
-	if needsSchema && !target.Multi() {
+	if needsSchema && !target.Routed() {
 		if err := initialSchema(nil); err != nil {
 			return err
 		}
@@ -157,8 +158,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		before := position
 		err = nil
 		var stream *chunkclient.Client
-		var primary connect.PrimaryLocation
-		if target.Multi() {
+		if target.Routed() {
 			stream, primary, err = target.Open(ctx, login)
 			if err != nil {
 				err = &watchConnectionError{err}
@@ -167,7 +167,6 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 					_ = stream.Close()
 					return failedSlot
 				}
-				endpoint = primary.URI
 				failedSlot = nil
 			}
 		}
@@ -192,7 +191,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			if watch.areas != nil {
 				connection.statement = watch.areas.withCurrentArea(watch.statement, watch.initialArea)
 			}
-			if !target.Multi() {
+			if !target.Routed() {
 				stream, err = setup.dial()
 			}
 			if err != nil {
@@ -214,12 +213,12 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		if err == nil || ctx.Err() != nil {
 			return err
 		}
-		if watch.areas != nil && !watch.areas.coveredBy(position) && watchCanReconnect(err, target.Multi()) {
+		if watch.areas != nil && !watch.areas.coveredBy(position) && watchCanReconnect(err, target) {
 			cut := watch.areas.cut
 			return fmt.Errorf("WATCH AREA: disconnected before covering %s:%d, rebuild the affected areas: %w", cut.Epoch, cut.Revision, err)
 		}
-		slotFailed := primary.Epoch != "" && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
-		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target.Multi()) {
+		slotFailed := (primary.Epoch != "" || primary.MemberID != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
+		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target) {
 			return err
 		}
 		if slotFailed {
@@ -264,13 +263,13 @@ type watchConnectionError struct{ error }
 
 func (e *watchConnectionError) Unwrap() error { return e.error }
 
-func watchCanReconnect(err error, multi bool) bool {
+func watchCanReconnect(err error, target connect.Target) bool {
 	var lost *watchConnectionError
 	if !errors.As(err, &lost) {
 		return false
 	}
 	var unavailable *connect.DiscoveryError
-	return connect.TransportFailure(lost.error) || multi &&
+	return connect.TransportFailure(lost.error) || target.NoteLeaderRefusal(lost.error) || target.Routed() &&
 		(errors.As(lost.error, &unavailable) || connect.HasServerReason(lost.error, "INTERNAL", "watch_feed_failed"))
 }
 
@@ -292,7 +291,8 @@ func (setup *watchSetup) runWatchConnection(ctx context.Context, watch Options, 
 	defer stream.Close()
 	fetch := func(watchSchemaKey) (*chunkclient.Schema, error) {
 		schema, err := setup.lookup(nil, false)
-		if err != nil && connect.TransportFailure(err) {
+		var moved *connect.DiscoveryError
+		if err != nil && (connect.TransportFailure(err) || errors.As(err, &moved)) {
 			return nil, &watchConnectionError{err}
 		}
 		return schema, err
@@ -452,7 +452,7 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 		push, err := stream.ReadWatch()
 		if err != nil {
 			var server *chunkclient.ServerError
-			if errors.As(err, &server) && (server.Code == "INVALID_ARGUMENT" || server.AdmissionRefused()) {
+			if errors.As(err, &server) && (server.Code == "INVALID_ARGUMENT" && !connect.IsLeaderRefusal(err) || server.AdmissionRefused()) {
 				sendMu.Lock()
 				if pendingArea != "" {
 					if ctx.Err() == nil {

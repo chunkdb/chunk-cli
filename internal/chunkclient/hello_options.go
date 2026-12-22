@@ -167,10 +167,10 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 			}
 		case "limits":
 			info.Limits = map[string]uint64{}
-			for _, name := range []string{"max_area_chunks", "max_area_response_bytes", "txn_max_written_chunks", "txn_max_read_chunks", "max_watches", "max_returning_rows", "max_expression_nodes", "max_message_bytes"} {
+			for _, name := range []string{"max_area_chunks", "max_area_response_bytes", "txn_max_written_chunks", "txn_max_read_chunks", "max_watches", "max_returning_rows", "max_expression_nodes", "max_message_bytes", "request_id_window_ms", "request_id_max_bytes"} {
 				raw, found := value.Lookup(name)
 				if !found {
-					if required && name != "max_message_bytes" {
+					if required && name != "max_message_bytes" && !strings.HasPrefix(name, "request_id_") {
 						return bad(name)
 					}
 					continue
@@ -184,6 +184,9 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 		}
 	}
 	if replication, found := reply.Lookup("replication"); found {
+		if err := validateReplyFields("HELLO", reply, replyField{"replication", KindMap, false}); err != nil {
+			return err
+		}
 		role, _ := replication.Lookup("role")
 		readOnly, _ := replication.Lookup("read_only")
 		if replication.Kind != KindMap || role.Kind != KindBulk || readOnly.Kind != KindBool {
@@ -200,6 +203,9 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 			}
 			info.Replication.Group = &parsed
 		}
+	}
+	if info.Supports("quorum_failover") && (info.Replication == nil || info.Replication.Group == nil) {
+		return bad("replication.group")
 	}
 	return nil
 }

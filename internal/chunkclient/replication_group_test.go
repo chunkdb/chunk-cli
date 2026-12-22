@@ -6,13 +6,71 @@ import (
 	"testing"
 )
 
+func TestManagedGroupProtocol(t *testing.T) {
+	b := foundationBulk
+	yes, no := Value{Kind: KindBool, Bool: true}, Value{Kind: KindBool}
+	empty := Value{Kind: KindArray}
+	for _, state := range []Value{
+		foundationMap(b("state"), b("standalone")),
+		foundationMap(b("state"), b("bootstrap_required"), b("writes_fenced"), yes, b("elections_fenced"), yes, b("voters"), empty),
+	} {
+		if group, err := ParseReplicationGroup(state); err != nil || group.Serving() {
+			t.Fatal(group, err)
+		}
+	}
+	id, endpoint := b("node-1"), b("chunks://[::1]:4242/")
+	voter := foundationMap(b("member_id"), id, b("endpoint"), endpoint, b("peer_user"), b("peer_a"))
+	voters := Value{Kind: KindArray, Items: []Value{voter}}
+	maximum := Value{Kind: KindBigNumber, Text: "18446744073709551615"}
+	fields := []Value{
+		b("state"), b("bootstrapped"), b("group_id"), b(strings.Repeat("a", 32)), b("member_id"), id,
+		b("roster_digest"), b(strings.Repeat("b", 64)), b("genesis"), b(strings.Repeat("c", 64)),
+		b("writes_fenced"), no, b("elections_fenced"), no, b("term"), maximum,
+		b("role"), b("leader"), b("leader_id"), id, b("leader_endpoint"), endpoint, b("future"), yes,
+	}
+	metadata := foundationMap(b("role"), b("unknown"), b("read_only"), yes, b("group"), foundationMap(fields...))
+	var info ServerInfo
+	if err := parseHelloExtensions(foundationMap(b("replication"), metadata), &info); err != nil {
+		t.Fatal(err)
+	}
+	g := info.Replication.Group
+	if g == nil || !g.Serving() || g.Term != math.MaxUint64 || g.LeaderEndpoint.Host != "::1" {
+		t.Fatal(g)
+	}
+	fields = append(fields, b("voters"), voters, b("commit_term"), maximum, b("commit_index"), maximum)
+	if group, err := ParseReplicationGroup(foundationMap(fields...)); err != nil || group.ReplicationGroup != *g {
+		t.Fatal(group, err)
+	}
+	for name, bad := range map[string]Value{
+		"term": b("1"), "leader_id": b("foreign"), "role": b("learner"), "elections_fenced": yes,
+		"writes_fenced": b("false"), "group_id": b("bad"), "roster_digest": b("bad"), "member_id": b("-"),
+		"leader_endpoint": b("chunks://a.example,b.example/"), "commit_index": {Kind: KindInteger, Text: "-1"},
+		"voters": {Kind: KindArray, Items: []Value{voter, voter}},
+	} {
+		status := foundationMap(fields...)
+		for i, entry := range status.Map {
+			if string(entry.Key.Bulk) == name {
+				status.Map[i].Value = bad
+			}
+		}
+		if _, err := ParseReplicationGroup(status); err == nil {
+			t.Error("accepted malformed", name)
+		}
+	}
+	for _, invalid := range [][]Value{fields[:len(fields)-2], append(fields, b("term"), maximum), append(fields, b("learners"), voters)} {
+		if _, err := ParseReplicationGroup(foundationMap(invalid...)); err == nil {
+			t.Error("accepted incomplete or conflicting group status")
+		}
+	}
+}
+
 func TestReplicationGroupStates(t *testing.T) {
 	b := foundationBulk
 	fence := Value{Kind: KindBool, Bool: true}
 	member := b("node_a")
 	id := b(strings.Repeat("a", 32))
 	digest := b(strings.Repeat("b", 64))
-	voter := foundationMap(b("member_id"), member, b("endpoint"), b("a.example:4242"), b("peer_user"), b("peer_a"))
+	voter := foundationMap(b("member_id"), member, b("endpoint"), b("chunks://a.example:4242/"), b("peer_user"), b("peer_a"))
 	for _, state := range []string{"standalone", "bootstrap_required", "bootstrapped"} {
 		fields := []Value{b("state"), b(state)}
 		replication := []Value{b("role"), b("unknown"), b("read_only"), fence}
@@ -52,6 +110,10 @@ func TestReplicationGroupStates(t *testing.T) {
 				t.Fatal("accepted group identity before bootstrap")
 			}
 		} else {
+			if _, err := ParseReplicationGroup(foundationMap(append(fields[:len(fields)-1], Value{Kind: KindArray})...)); err == nil {
+				t.Fatal("accepted a bootstrapped group without voters")
+			}
+			fields[len(fields)-1] = voters
 			if group.MemberID != "node_a" || len(status.Voters) != 1 || status.Voters[0].PeerUser != "peer_a" {
 				t.Fatal(status)
 			}
@@ -66,6 +128,52 @@ func TestReplicationGroupStates(t *testing.T) {
 					t.Fatal("accepted incomplete or duplicate commit fields")
 				}
 			}
+		}
+	}
+}
+
+func TestReplicationGroupMemberSets(t *testing.T) {
+	b := foundationBulk
+	fence := Value{Kind: KindBool, Bool: true}
+	one := Value{Kind: KindInteger, Text: "1"}
+	member := func(id string) Value {
+		return foundationMap(b("member_id"), b(id), b("endpoint"), b("chunks://"+id+".example:4242/"), b("peer_user"), b("peer_"+id))
+	}
+	set := func(ids ...string) Value {
+		list := Value{Kind: KindArray}
+		for _, id := range ids {
+			list.Items = append(list.Items, member(id))
+		}
+		return list
+	}
+	status := func(role string, voters, incoming, learners Value) Value {
+		return foundationMap(b("state"), b("bootstrapped"), b("writes_fenced"), fence, b("elections_fenced"), Value{Kind: KindBool},
+			b("group_id"), b(strings.Repeat("a", 32)), b("member_id"), b("d"), b("genesis"), b(strings.Repeat("b", 64)),
+			b("roster_digest"), b(strings.Repeat("c", 64)), b("term"), one, b("role"), b(role), b("leader_id"), b("a"),
+			b("leader_endpoint"), b("chunks://a.example:4242/"), b("voted_for"), b(""), b("last_term"), one, b("last_index"), one,
+			b("applied_index"), one, b("commit_term"), one, b("commit_index"), one,
+			b("voters"), voters, b("incoming_voters"), incoming, b("learners"), learners)
+	}
+	for name, tc := range map[string]struct {
+		reply Value
+		valid bool
+	}{
+		"learner":              {status("learner", set("a", "b"), set(), set("d")), true},
+		"joint":                {status("follower", set("a", "b"), set("a", "b", "d"), set()), true},
+		"removed":              {status("removed", set("a", "b"), set(), set()), true},
+		"unlisted follower":    {status("follower", set("a", "b"), set(), set()), false},
+		"voting learner":       {status("learner", set("a", "d"), set(), set("d")), false},
+		"unordered":            {status("follower", set("d", "a"), set(), set()), false},
+		"no committed voters":  {status("learner", set(), set(), set("d")), false},
+		"too many":             {status("learner", Value{Kind: KindArray, Items: make([]Value, 65)}, set(), set("d")), false},
+		"joint missing fields": {status("follower", set("d"), Value{Kind: KindArray, Items: []Value{foundationMap(b("member_id"), b("a"))}}, set()), false},
+	} {
+		got, err := ParseReplicationGroup(tc.reply)
+		if tc.valid != (err == nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if name == "joint" && (err != nil || len(got.Voters) != 2 || len(got.IncomingVoters) != 3 || got.Commit == nil) {
+			t.Error(got, err)
 		}
 	}
 }

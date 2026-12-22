@@ -1,7 +1,7 @@
 # Write several blocks together
 
 Use the shell to publish several changes in one transaction.
-A transaction reads several tables at a common snapshot and publishes all of its writes to one table on the same connection.
+A transaction reads several tables at a common snapshot and publishes all of its writes together on the same connection.
 Its first executable statement, including PING or DESCRIBE, captures the snapshot of the tables you can read.
 Set the variables in [Connection](CONNECTION.md) and use unused `world` and `palette` names.
 
@@ -49,6 +49,7 @@ If the transaction state is ambiguous, the CLI closes the connection. A lost COM
 Writes print `(applies at COMMIT)` until `COMMIT` publishes them.
 A revision orders committed changes within the table; committed chunks share that revision.
 A commit without writes prints `(nothing written)`.
+A commit that wrote several tables prints its transaction and a revision for each table, as in `txn = 7` and `versions:`. JSON prints `{"txn":7,"versions":{"palette":12,"world":42}}`. A table whose writes changed nothing has a null revision.
 
 ## If it fails
 
@@ -56,7 +57,7 @@ A commit without writes prints `(nothing written)`.
 | --- | --- | --- |
 | `CONFLICT reason=chunk_changed` | COMMIT with writes finds that a block you read or edited now differs, or a whole-chunk dependency has a newer revision | Run the transaction again from `BEGIN` |
 | `CONFLICT reason=snapshot_busy` | A table you use was busy or its revision advanced while the server captured the snapshot | Run the transaction again from `BEGIN` |
-| `INVALID_ARGUMENT` on a write to a second table | A write is already staged for another table | Commit or roll back the earlier writes before writing to the other table |
+| `INVALID_ARGUMENT` on a write to a second table or on its COMMIT | The server is older, or lacks the `commit_groups` feature, or archives its WAL | Write one table per transaction, or run `ENABLE FEATURE 'commit_groups'` |
 | One-shot transaction refused | You send `BEGIN`, `COMMIT` or `ROLLBACK` outside the shell | Use `shell` |
 | Statement refused | You use an unsupported statement inside a transaction | Roll back before running it |
 
@@ -68,11 +69,37 @@ Independent edits to different blocks in the same chunk can both commit.
 GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, AGGREGATE and expressions that read chunk columns depend on the affected chunks' revisions.
 
 `ROLLBACK`, leaving the shell or losing the connection discards uncommitted writes.
-Transactions allow GET BLOCK, GET CHUNK, GET AREA, GET BLOCKS, AGGREGATE, SET BLOCK, DELETE BLOCK, SET CHUNK, DESCRIBE, PING, SHOW CONNECTIONS, CANCEL and KILL CONNECTION.
+Transactions allow GET BLOCK, GET CHUNK, GET AREA, GET BLOCKS, AGGREGATE, SET BLOCK, DELETE BLOCK, SET CHUNK, [area writes and SET CHUNKS](COMMANDS.md#write-areas-and-several-chunks), DESCRIBE, PING, SHOW CONNECTIONS, CANCEL and KILL CONNECTION.
 `BEGIN READ ONLY` refuses writes and also allows SCAN CHUNKS without SINCE.
 Conditional `IF VERSION` writes and other statements are refused inside a transaction.
 Earlier relaxed writes used as inputs have their own durability boundary. Run FLUSH WAL after writing those inputs and before BEGIN when they need to survive a crash.
 See [Transactions](https://github.com/chunkdb/chunkdb/blob/main/docs/TRANSACTIONS.md) for snapshot and conflict rules.
+
+## Request IDs
+
+An ID lets the server recognize a request that it already applied. Use a new random ID for each write or transaction. The server must report `request_ids` in `hello`.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --id "$(uuidgen)" --retry-id 30s "SET BLOCK 0 0 IN world kind = 4"
+chunk-cli --uri "$CHUNKDB_URI" --id "$(uuidgen)" --retry-id 30s transaction changes.cql
+```
+
+`--id` adds `ID $n` as the last clause of SET BLOCK, DELETE BLOCK, SET CHUNK or BEGIN. In the shell, put it before the statement, as in `--id order-17 BEGIN`. For a binary ID, write the clause yourself and pass the file with `--in`.
+
+`--retry-id <duration>` repeats the request with the same ID after `OUTCOME_UNKNOWN` or a lost reply. It is off by default. The CLI connects again for each repeat and stops when the duration ends, or at half of the server's `limits.request_id_window_ms`. If the outcome is still unknown, it exits 5. With several addresses for one table it repeats only on the same primary. With `--managed` it follows the leader.
+
+- A repeated write prints the first revision. With RETURNING, `rows` is null.
+- A repeated transaction file prints the replies of the run that applied and the result of its commit.
+- `INVALID_ARGUMENT reason=id_reused` means that the ID belongs to another request.
+- In a shell transaction with an ID, a conflict leaves the transaction open. Send the remaining statements and COMMIT to get the result of an earlier commit, or ROLLBACK.
+
+Look up a result later with the same login:
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --json --id order-17 "SHOW COMMIT"
+```
+
+It prints `txn`, `versions` and `durability`, or `NULL` for an unknown ID. The server forgets old IDs after the window, or earlier when they exceed `limits.request_id_max_bytes`. Stop repeating before that. See [request IDs](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/request-ids.md) and the [example script](../examples/request-id.sh).
 
 ## Tag a transaction
 
@@ -109,6 +136,8 @@ The entire file is read before connecting and runs again from `BEGIN` for `rerun
 A `reread` error is not retried: the same statements would fail the same way.
 Each attempt uses a new connection, so an unfinished transaction is discarded before another attempt.
 There are at most six attempts; each waits the error's `retry_after_ms`, at most 10 seconds, when it has one, otherwise 25, 50, 100, 200 and 400 milliseconds.
+With `--managed`, a [leadership refusal](CONNECTION.md#refused-and-uncertain-writes) also runs the file once more on the serving leader.
 `--no-retry` runs the file once.
+`--id <id>` runs the file under BEGIN ID, and [`--retry-id`](#request-ids) also repeats it after an unknown outcome.
 The final error preserves its code and exit class and reports the number of attempts.
 A connection failure or `OUTCOME_UNKNOWN` is reported without replay because the commit may have applied; a connection lost after `COMMIT` was sent exits 5.

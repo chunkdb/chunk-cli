@@ -155,8 +155,9 @@ The server shows `peer` to the watch's user and to clients allowed to list all c
 The owner is shown to that user, to users who manage users and to everyone on a server started with `--auth none`, and is `NULL` otherwise.
 A renamed column displays its current name; a dropped column retains its ID with a null name and loses the filtered slot.
 
-Change and chunks JSON events include `tag` as hex bytes or null and a reserved null `txn`. Changes also include `chunk_changes`. When a write publishes a message, `messages` follows those fields and carries the channel and hex payload.
-If an open slot watch loses its history, the error carries `reason=slot_watch_failed` and `slot_reason` identifies the loss. Opening an already-lost slot reports the loss in `reason`.
+Change and chunks JSON events include `tag` as hex bytes or null and `txn`, the transaction ID of a commit that wrote several tables or null. Changes also include `chunk_changes`. When a write publishes a message, `messages` follows those fields and carries the channel and hex payload.
+A commit that wrote several tables adds `txn_tables`, a list of `{table,epoch}` for every table it changed. Each table's own watch sends its part with the same `txn`. Text output prints `txn = 7` and a `txn table` line for each.
+If an open slot watch loses its history, the error carries `reason=slot_watch_failed` and `slot_reason` identifies the loss, such as `slot_dropped` after DROP SLOT. Opening an already-lost slot reports the loss in `reason`.
 Schema events carry dimensions, block columns and chunk columns. Schema events and catalog table records show `DEFAULT COMMIT_TIME` columns as `"default":"COMMIT_TIME"` in JSON.
 Progress advances the completed frontier without a mutation.
 Progress is ACK-eligible, but never starts or extends the oldest unacknowledged mutation's deadline.
@@ -258,6 +259,7 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --replication --json
 ```
 
 This watches one table using `REPLICATION` on `*`. Use `--after <epoch:revision>` to resume from a retained position. The stream includes `replication` commits with row or chunk-form data, `schema` changes with checks and ordered steps, and `collect`, `compact` and `progress` events. Rows keep their server parameter encoding. Text prints parameter bytes and chunk forms as hex literals. JSON prints them as hex strings and keeps null values, signed coordinates and exact revisions.
+A tagged commit has `tag` in the same form. A commit over several tables has `txn` and `txn_tables`.
 
 On `resync`, the command prints the event and exits with status 1. Start from a new copy of the table. The JSON output is for inspection or processing. `APPLY $1` expects a raw RESP3 replication or progress push.
 See the server's [WATCH REPLICATION reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/watch-replication.md) for the fields and how to capture around a backup cut.
@@ -300,7 +302,7 @@ Use a login with REPLICATION and a single receiver address. Each input file cont
 chunk-cli --uri "$RECEIVER_URI" --in table-push.resp 'APPLY $1'
 ```
 
-`APPLY` accepts table replication or progress pushes and prints `applied` or `skipped`. The server uses the push epoch to find the follower.
+`APPLY` accepts replication, schema, collect, compact and progress pushes of one table and prints `applied` or `skipped`. Schema, collect and compact pushes need a receiver that reports `replication_apply_maintenance`. The server uses the push epoch to find the follower.
 
 Run `APPLY CATALOG` outside a transaction on an exclusive writer with the `catalog_revision` and `catalog_apply` directory features enabled. Creating followers during replay also requires `feed_slots`. A new receiver or a new source epoch starts with a complete catalog push marked `snapshot` from the source. Start WATCH CATALOG without AFTER to obtain it. If the source sends `incomplete`, request a fresh snapshot. After applying the complete snapshot, send later catalog deltas and progress in stream order.
 
@@ -311,7 +313,13 @@ chunk-cli --uri "$RECEIVER_URI" --json 'SHOW APPLIED CATALOG'
 
 `APPLY CATALOG` prints the saved `epoch` and `revision`. After a disconnect or apply error, stop forwarding later pushes and query `SHOW APPLIED CATALOG` on the receiver. If it returns a saved position for a complete view and the source user and visibility are unchanged, resume WATCH CATALOG with AFTER using that epoch and revision. In the CLI the equivalent is `watch --catalog --after <epoch:revision>`. Otherwise, or if the source sends resync, obtain a complete snapshot before sending more deltas or progress. An authorized `SHOW STATUS` also includes the saved position under `applied_catalog`.
 
-The server parses `APPLY GROUP $1 $2 …` but currently refuses it. Its numbered input syntax is `chunk-cli --uri "$RECEIVER_URI" --in first.resp --in 2=second.resp 'APPLY GROUP $1 $2'`.
+`APPLY GROUP` applies one commit whole, given the push of each table that its `txn_tables` lists.
+
+```sh
+chunk-cli --uri "$RECEIVER_URI" --in world-push.resp --in 2=palette-push.resp 'APPLY GROUP $1 $2'
+```
+
+It prints `applied` or `skipped`. The receiver must report `replication_apply_group`, and `replication_apply_tables` for several tables. `reason=group_incomplete` means that the push of a listed table is missing.
 See the server's [APPLY reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/apply.md) for accepted messages, feature requirements and resume rules.
 
 ## If it fails

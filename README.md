@@ -45,6 +45,29 @@ chunk 0 0
 
 A block is a grid cell with named values. A chunk groups nearby blocks under one version. This table uses chunks of two by two blocks. `GET BLOCK` uses block coordinates and `GET AREA` uses chunk coordinates. The two writes print the resulting chunk versions, and `<time-ms>` stands for the server's commit timestamp in milliseconds.
 
+## Managed replication groups
+
+List seed addresses in the URI or add them with repeated `--endpoint` flags.
+
+```sh
+GROUP_URI='chunks://admin@a.example:4242,b.example:4242/'
+chunk-cli --uri "$GROUP_URI" --json group
+chunk-cli --uri "$GROUP_URI" --managed shell
+chunk-cli --uri 'chunks://admin@a.example/' --endpoint b.example --managed watch world_cli
+```
+
+`group` prints the members, their observed roles and the reported leader. Use `--managed` to connect to the serving leader. The shell and watches reconnect after a leader change. See [Connection](docs/CONNECTION.md#managed-replication-groups) for write refusals, uncertain writes and watch resumption, or run the [managed write example](examples/managed-write.sh).
+
+## Repeat a write safely
+
+Give a write its own random ID, and let the CLI repeat it when the reply is lost. The server applies it once.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" --id "$(uuidgen)" --retry-id 30s "SET BLOCK 1 1 IN world_cli kind = 3"
+```
+
+Without `--retry-id` the CLI never repeats a write whose outcome is unknown. See [Request IDs](docs/TRANSACTIONS.md#request-ids) or run the [request ID example](examples/request-id.sh).
+
 ## Guides
 
 - [Connection](docs/CONNECTION.md) covers login, TLS and connection errors.

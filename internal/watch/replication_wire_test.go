@@ -30,7 +30,7 @@ func TestReplicationWatchWire(t *testing.T) {
 		"epoch", identity, "revision", ":2\r\n", "schema_version", ":7\r\n", "dims", ":3\r\n",
 		"columns", "*2\r\n"+testwire.Column("n", "u8", 1)+bytesColumn,
 		"chunk_columns", "*2\r\n"+testwire.Column("flag", "bool", 1)+strings.Replace(testwire.Column("label", "text(8)", 2), testwire.Bulk("null")+"#f\r\n", testwire.Bulk("null")+"#t\r\n", 1),
-		"checks", "*1\r\n"+check, "step", "*2\r\n"+columnStep+checkStep)
+		"checks", "*1\r\n"+check, "step", "*2\r\n"+columnStep+checkStep, "block_schema", testwire.Bulk("AB"), "chunk_schema", testwire.Bulk("\x00"))
 	// feed_protocol.cpp emits parameter-encoded rows and opaque forms.
 	rows := "*6\r\n:-1\r\n:0\r\n:3\r\n:" + revision + "\r\n" + testwire.Bulk("rows") +
 		"*2\r\n*1\r\n*4\r\n:-2\r\n:0\r\n:3\r\n*2\r\n" + testwire.Bulk("A\x00\x00\x00\x00\x00\x00\x00") + null +
@@ -39,7 +39,7 @@ func TestReplicationWatchWire(t *testing.T) {
 	empty := "*6\r\n:1\r\n:0\r\n:3\r\n:9007199254740993\r\n" + testwire.Bulk("form") + null
 	header := ">10\r\n" + testwire.Bulk("replication") + identity
 	commit := header + ":" + revision + "\r\n:123\r\n" + testwire.Bulk("replicator") + ":7\r\n*1\r\n" + rows + null + null + null
-	transaction := header + ":9007199254740993\r\n:124\r\n" + null + ":7\r\n*2\r\n" + form + empty + null + null + null
+	transaction := header + ":9007199254740993\r\n:124\r\n" + null + ":7\r\n*2\r\n" + form + empty + testwire.Bulk("ab") + ":7\r\n*2\r\n*2\r\n" + testwire.Bulk("world") + identity + "*2\r\n" + testwire.Bulk("other") + testwire.Bulk(testwire.SuccessorEpoch)
 	collect := ">4\r\n" + testwire.Bulk("collect") + identity + ":9007199254740994\r\n*1\r\n*5\r\n:1\r\n:0\r\n:3\r\n:9007199254740993\r\n:124\r\n"
 	compact := ">5\r\n" + testwire.Bulk("compact") + identity + ":9007199254740995\r\n:" + revision + "\r\n" + null
 	progress := ">3\r\n" + testwire.Bulk("progress") + identity + ":9007199254740996\r\n"
@@ -66,13 +66,14 @@ func TestReplicationWatchWire(t *testing.T) {
 					`"type":"replication"`, `"revision":"` + revision + `"`,
 					`[-1,0,3,"` + revision + `","rows",[[[-2,0,3,["4100000000000000",null]]],["01","7a"]]]`,
 					`[0,0,3,"9007199254740993","form","` + formHex + `"],[1,0,3,"9007199254740993","form",null]`,
-					`"tag":null,"txn":null,"txn_tables":null`, `"type":"collect"`, `[1,0,3,"9007199254740993",124]`,
+					`"tag":null,"txn":null,"txn_tables":null`, `"block_schema":"4142","chunk_schema":"00"`,
+					`"tag":"6162","txn":7,"txn_tables":[{"table":"world","epoch":"` + testwire.Epoch + `"},{"table":"other","epoch":"` + testwire.SuccessorEpoch + `"}]`, `"type":"collect"`, `[1,0,3,"9007199254740993",124]`,
 					`"type":"compact"`, `"before":"` + revision + `"`, `"type":"progress"`,
 					`"type":"resync"`, `"parent_epoch":null,"fork_revision":null`,
 				}
 			} else {
 				expected = []string{"start " + testwire.Epoch + ":1", "schema " + testwire.Epoch + ":2", "replication " + testwire.Epoch + ":" + revision,
-					"default = x'4142'", "x'4100000000000000'", "x'7a'", "x'" + formHex + "'", "collect " + testwire.Epoch + ":9007199254740994", "before = " + revision,
+					"default = x'4142'", "tag = x'6162'\n  txn = 7\n  txn_tables:\n    1) table = world, epoch = " + testwire.Epoch, "x'4100000000000000'", "x'7a'", "x'" + formHex + "'", "collect " + testwire.Epoch + ":9007199254740994", "before = " + revision,
 					"progress " + testwire.Epoch + ":9007199254740996", "resync " + testwire.Epoch + ":9007199254740997"}
 			}
 			for _, want := range expected {

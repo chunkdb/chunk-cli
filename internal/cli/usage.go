@@ -18,11 +18,13 @@ Usage:
   chunk-cli [options] migrate <file>
   chunk-cli [options] migrations
   chunk-cli [options] hello
+  chunk-cli [options] group
   chunk-cli version | help
 
 Options:
   --uri <chunk[s]://user:password@host[:port][,host[:port]...]/[table]>
   --endpoint <host[:port]>  append another endpoint to the URI (repeatable)
+  --managed                 discover the managed group leader from these addresses
   --table <name>            routing table for a multi-address connection
   --user <name>             the user to log in as (preferred over the URI's)
   --password-file <file>    the login password, from the file's first line
@@ -42,6 +44,10 @@ Options:
   --in <file>               send parameter $1; SET CHUNK needs known column types
   --in <n>=<file>           send parameter $n; repeat for several, from $1 on
   --in-null <n>             send NULL as parameter $n
+  --id <id>                 request ID of SET BLOCK, DELETE BLOCK, SET CHUNK,
+                            a transaction file or SHOW COMMIT (1 to 64 bytes)
+  --retry-id <duration>     repeat a request with an ID for this long when its
+                            outcome is unknown (default: never)
   --out <file>              save reply bytes (such as GET CHUNK or BACKUP STREAM)
   --new-password-file <file>
                             the password of CREATE USER <name> PASSWORD and
@@ -75,7 +81,12 @@ Examples:
   chunk-cli --blocks "GET CHUNK 0 0 FROM world"
   chunk-cli --out chunk.bin "GET CHUNK 0 0 FROM world"
   chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1 IF ABSENT'
+  chunk-cli --in a.bin --in 2=b.bin 'SET CHUNKS IN world (0 0 $1), (1 0 $2 IF ABSENT)'
+  chunk-cli "SET AREA 0 0 TO 3 3 IN world id = 1 WHERE id = 0 RETURNING OLD id"
+  chunk-cli --id "$(uuidgen)" --retry-id 30s "SET BLOCK 10 4 IN world id = 8"
   chunk-cli --uri chunks://admin@db.example:4242/ shell
+  chunk-cli --uri chunks://admin@a.example,b.example/ group
+  chunk-cli --uri chunks://admin@a.example,b.example/ --managed shell
   chunk-cli --new-password-file bot.password "CREATE USER bot PASSWORD"
   chunk-cli "GRANT READ ON world TO bot"
 `)

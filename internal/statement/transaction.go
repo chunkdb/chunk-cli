@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
@@ -47,41 +48,59 @@ func isWrite(statement string) bool {
 // and the formatting of staged writes.
 type Transaction struct {
 	open bool
+	// id reports a BEGIN with a request ID. Its COMMIT can answer the result
+	// of an earlier commit even after a statement reported a conflict.
+	id bool
 }
 
-// control runs BEGIN, COMMIT or ROLLBACK and prints its reply: OK, or the
-// version COMMIT gave every written chunk.
+// control runs BEGIN, COMMIT or ROLLBACK and prints its reply: OK, or what
+// COMMIT gave: one revision, or the transaction and a revision per table.
 func (t *Transaction) control(client *chunkclient.Client, control txnControl, statement string, opts Options, stdout io.Writer) error {
 	if opts.Out != "" {
 		return fmt.Errorf("%s takes no --out", control)
 	}
 	var parameters [][]byte
 	if opts.HasIn() {
-		tokens := cql.RawTokens(statement)
-		if control != Begin || len(tokens) != 3 || !cql.TokenIs(tokens, 1, "TAG") {
-			return fmt.Errorf("%s takes no --in; use it with BEGIN TAG $1", control)
+		count := chunkclient.ParameterCount(statement)
+		if control != Begin || count == 0 {
+			return fmt.Errorf("%s takes no --in; use it with BEGIN TAG $1 or BEGIN ID $1", control)
 		}
 		files, err := opts.inFiles()
 		if err != nil {
 			return err
 		}
-		if len(files) != 1 || chunkclient.ParameterCount(statement) != 1 {
-			return errors.New("BEGIN TAG takes one parameter from --in")
+		if len(files) != count {
+			return fmt.Errorf("%s takes %d parameter(s) from --in", statement, count)
 		}
-		if files[0] == "" {
-			return errors.New("BEGIN TAG takes bytes from --in")
+		if slices.Contains(files, "") {
+			return errors.New("BEGIN takes bytes from --in, not NULL")
 		}
-		data, err := write.ReadTagFile(files[0])
-		if err != nil {
-			return fmt.Errorf("read %s: %w", files[0], err)
+		if parameters, err = write.ReadParameters(client, statement, files); err != nil {
+			return err
 		}
-		parameters = [][]byte{data}
+	}
+	if opts.ID != "" {
+		if control != Begin {
+			return fmt.Errorf("%s takes no --id; give the ID to BEGIN", control)
+		}
+		var err error
+		if statement, err = withRequestID(statement, opts.ID); err != nil {
+			return err
+		}
+		parameters = append(parameters, []byte(opts.ID))
+	}
+	if err := requireFeatures(client.Info(), statement, parameters); err != nil {
+		return err
 	}
 	reply, err := client.Do(statement, parameters...)
 	t.open = client.InTransaction()
 	if err == nil {
+		if control == Begin {
+			index, _ := write.IDParameter(statement)
+			t.id = index != 0
+		}
 		if control == Commit {
-			err = chunkclient.ValidateRevision(string(control), reply, true)
+			err = chunkclient.ValidateCommit(reply)
 		} else {
 			err = chunkclient.ValidateOK(string(control), reply)
 		}
@@ -109,6 +128,12 @@ func (t *Transaction) ended(client *chunkclient.Client, statement string, err er
 	var serverErr *chunkclient.ServerError
 	if !errors.As(err, &serverErr) || serverErr.Code != "CONFLICT" {
 		return err
+	}
+	if t.id {
+		if ControlOf(statement) != Commit && t.open {
+			return fmt.Errorf("%w (this attempt writes nothing; COMMIT still answers the result of an earlier commit with its ID)", err)
+		}
+		return fmt.Errorf("%w (this attempt wrote nothing; run it again from BEGIN with the same ID)", err)
 	}
 	if ControlOf(statement) != Commit {
 		reply, rollbackErr := client.Do(string(Rollback))

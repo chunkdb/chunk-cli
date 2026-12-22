@@ -16,6 +16,73 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/testwire"
 )
 
+func TestManagedWatchResumesOnLeaderChange(t *testing.T) {
+	hello := testwire.GroupHello
+	start := "+OK " + testwire.Epoch + " 1\r\n"
+	for _, tc := range []struct {
+		name, statement, failure string
+		args                     []string
+	}{
+		{"table", "WATCH world", "-ERR INVALID_ARGUMENT reason=not_leader refused\r\n", []string{"world"}},
+		{"catalog", "WATCH CATALOG", "-ERR INVALID_ARGUMENT reason=stale_term refused\r\n", []string{"--catalog"}},
+		{"replication", "WATCH world REPLICATION", "", []string{"world", "--replication"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := []testwire.Exchange{hello("a", "leader", "a", 1)}
+			initial := start
+			if tc.name == "table" {
+				first = append(first, testwire.Exchange{Command: "DESCRIBE world", Reply: testwire.Describe(testwire.Epoch, 1, testwire.SlotColumn(), 1, 2)})
+			} else if tc.name == "catalog" {
+				// Only a completed inventory establishes a catalog frontier.
+				initial += ">8\r\n" + testwire.Bulk("catalog") + testwire.Bulk(testwire.Epoch) + ":1\r\n:123\r\n_\r\n*0\r\n_\r\n#t\r\n"
+			}
+			resumed, next := tc.statement+" AFTER "+testwire.Epoch+" 2", "+OK "+testwire.Epoch+" 2\r\n"
+			if tc.name == "catalog" {
+				resumed, next = tc.statement, initial
+			}
+			first = append(first, testwire.Exchange{Command: tc.statement, Reply: initial + testwire.Progress(2) + tc.failure})
+			a, ad := testwire.ServeExchanges(t, [][]testwire.Exchange{
+				first, {hello("a", "candidate", "", 2), {}}, {hello("a", "follower", "b", 3), {}},
+			})
+			b, bd := testwire.ServeExchanges(t, [][]testwire.Exchange{
+				{hello("b", "follower", "a", 1), {}}, {hello("b", "follower", "", 2), {}},
+				{hello("b", "leader", "b", 3), {Command: resumed, Reply: next + testwire.Progress(3)}, {Command: "UNWATCH", Reply: "+OK\r\n"}},
+			})
+			watch, err := parseWatchArgs(tc.args, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			out := &retryProgressOutput{cancel: cancel, revision: 3}
+			if err := Run(ctx, connect.Options{URI: testwire.MultiURI(a, b), Managed: true}, watch, cliout.Console{}, out); err != nil {
+				t.Fatal(err, out.String())
+			}
+			if strings.Count(out.String(), "start ") != 2 || !strings.Contains(out.String(), "progress "+testwire.Epoch+":3") {
+				t.Fatal(out.String())
+			}
+			testwire.Wait(t, ad)
+			testwire.Wait(t, bd)
+		})
+	}
+}
+
+func TestManagedWatchNoReconnect(t *testing.T) {
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{
+		testwire.GroupHello("a", "leader", "a", 1),
+		{Command: "WATCH CATALOG", Reply: "-ERR INVALID_ARGUMENT reason=no_quorum unavailable\r\n"}, {},
+	}})
+	watch, err := parseWatchArgs([]string{"--catalog", "--no-reconnect"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Run(t.Context(), connect.Options{URI: uri, Managed: true}, watch, cliout.Console{}, io.Discard)
+	if !connect.HasServerReason(err, "INVALID_ARGUMENT", "no_quorum") {
+		t.Fatal(err)
+	}
+	testwire.Wait(t, done)
+}
+
 func TestMultiAddressWatchReconnectsFromLastProcessedPosition(t *testing.T) {
 	describe := testwire.Describe(testwire.Epoch, 1, testwire.SlotColumn(), 1, 2)
 	first, firstDone := testwire.ServeExchanges(t, [][]testwire.Exchange{

@@ -19,6 +19,9 @@ func validateStatementReply(statement string, words []string, info read.Info, re
 	}
 	verb, _, _ := strings.Cut(words[0], "'")
 	verb, _, _ = strings.Cut(verb, "$")
+	if cql.AreaWrite(statement) {
+		return chunkclient.ValidateAreaWrite(strings.ToUpper(verb), reply, inTxn, false)
+	}
 	if strings.EqualFold(verb, "SET") || strings.EqualFold(verb, "DELETE") {
 		if inTxn {
 			return chunkclient.ValidateNull(verb, reply)
@@ -49,9 +52,6 @@ func validateStatementReply(statement string, words []string, info read.Info, re
 		switch {
 		case strings.EqualFold(kind, "CATALOG"):
 			return chunkclient.ValidateFeedPosition("APPLY CATALOG", reply, false)
-		case strings.EqualFold(kind, "GROUP"):
-			// This server has no success shape for APPLY GROUP.
-			return nil
 		default:
 			return chunkclient.ValidateApply(reply)
 		}
@@ -68,6 +68,8 @@ func validateStatementReply(statement string, words []string, info read.Info, re
 			return nil
 		}
 		switch strings.ToUpper(words[1]) {
+		case "COMMIT":
+			return chunkclient.ValidateShowCommit(reply)
 		case "APPLIED":
 			return chunkclient.ValidateFeedPosition("SHOW APPLIED CATALOG", reply, true)
 		case "TABLES":

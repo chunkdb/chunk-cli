@@ -16,6 +16,7 @@ chunk-cli [options] backup --stream <file>
 chunk-cli [options] migrate <file>
 chunk-cli [options] migrations
 chunk-cli [options] hello
+chunk-cli [options] group
 chunk-cli version
 chunk-cli help
 ```
@@ -27,6 +28,9 @@ chunk-cli help
 | Option | Meaning |
 | --- | --- |
 | `--uri <URI>` | Connection URI; default `chunk://127.0.0.1:4242/` |
+| `--endpoint <host[:port]>` | Append an address to the URI list. Repeat for more addresses. |
+| `--managed` | Use the addresses as seeds and connect to the [managed replication group leader](CONNECTION.md#managed-replication-groups). |
+| `--table <name>` | Select the routing table for [table primary discovery](CONNECTION.md#several-addresses-for-one-table) or the default table for `watch`. |
 | `--user <name>` | Override the URI's login user |
 | `--password-file <file>` | Read the login password from the first line |
 | `--timeout <duration>` | Request timeout, including typed area validation; for BACKUP STREAM it bounds the start reply and each bulk frame. Default `5s`. |
@@ -41,6 +45,8 @@ chunk-cli help
 | `--blocks` | Include present blocks in chunk, area and scan data output |
 | `--in <file>` or `--in <n>=<file>` | Supply binary parameter `$1`, or `$n`; repeat for several, numbered from `$1` without a gap, up to `$65535`; a file name that starts with digits and `=` needs `./` in front |
 | `--in-null <n>` | Supply NULL as parameter `$n`; can be mixed with numbered files |
+| `--id <id>` | Request ID of SET BLOCK, DELETE BLOCK, SET CHUNK, a transaction or SHOW COMMIT, 1 to 64 bytes. The CLI adds the `ID $n` clause. See [Request IDs](TRANSACTIONS.md#request-ids). |
+| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. Off by default. |
 | `--out <file>` | Write reply bytes to a file |
 | `--new-password-file <file>` | Read the new password for CREATE USER PASSWORD or ALTER USER [ADD] PASSWORD |
 
@@ -51,7 +57,7 @@ Without `--uri` the CLI connects to `chunk://127.0.0.1:4242/`.
 See [Connection](CONNECTION.md) for password precedence.
 
 The shell accepts one statement per line, plus `exit`, `quit`, and `help`.
-Per-line options are `--json`, `--blocks`, `--in`, `--in-null`, `--out` and `--new-password-file`.
+Per-line options are `--json`, `--blocks`, `--in`, `--in-null`, `--id`, `--out` and `--new-password-file`.
 A line's own `--in` or `--in-null` replaces the inputs given on the command line.
 Type `help` in the shell for the statement list.
 
@@ -78,6 +84,8 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}`. Each row contains `x`, `y`, optional `z` and a `values` object keyed by the selected column names, as in `{"x":2,"y":3,"values":{"x":9}}`.
 - GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - Writes print the affected chunk's new version.
+- Area writes and `SET CHUNKS` print `chunks`, `blocks` and `versions`, a list of `[cx, cy, version]` or `[cx, cy, cz, version]`. JSON prints `{chunks,blocks,versions}`. With `RETURNING` the rows follow in the form of SET BLOCK. Inside a transaction `versions` is null.
+- `COMMIT` prints one revision, or `txn` and `versions` with a revision for each written table when it wrote several tables or had an ID. `SHOW COMMIT` adds `durability` and prints `NULL` for an unknown ID.
 
 Values print as CQL literals: numbers, booleans, `NULL`, quoted text, `x'hex'` bytes and `b'bits'`.
 Bits print lowest bit first.
@@ -141,6 +149,11 @@ See [Apply replication and catalog pushes](FEED.md#apply-replication-and-catalog
 | `OUTCOME_UNKNOWN stage=barrier_sync` | A durability sync failed | Recover the affected table or restart the server before retrying FLUSH WAL. Check what applied. |
 | `BUSY reason=input_budget` or `reason=reply_budget` | The server cannot admit the request or reply within its byte budget | Reduce load or request size. |
 | `BUSY reason=large_chunk_cache_full` | A new large-chunk cache container would exceed the shared pool | Reduce concurrent cache demand or increase the pool limit. |
+| `INVALID_ARGUMENT reason=id_reused` | The ID belongs to a commit with another statement, parameters or tag | Use a new ID for each request. |
+| `INVALID_ARGUMENT reason=id_transcript` | A statement of a transaction with an ID was refused before it ran | Run the whole transaction again with the same ID. |
+| `INTERNAL reason=transaction_recovery` | An earlier commit is unsettled, so the server takes no new ID or multi-table commit | Restart the server, then repeat the request. |
+| `INVALID_ARGUMENT` with `reason=group_required`, `group_incomplete` or `group_position` | A push is one part of a transaction over several tables | Send the pushes of all its tables [together](FEED.md#apply-replication-and-catalog-pushes). |
+| "needs a server with the feature ..." | The server's greeting does not list the feature. Nothing was sent. | Use a newer server. |
 | `CONFLICT reason=history_limit` | Retained transaction states reached the table or server history limit | Rerun the whole transaction. |
 
 Failed commands print `error: <CODE> <keys> <message>` to stderr.
@@ -159,7 +172,7 @@ The error code determines the retry class. The code and `reason` identify [termi
 | 4 | `backoff` | `BUSY`, `DISK_FULL`, `RATE_LIMITED` |
 | 5 | `unknown_outcome` | `OUTCOME_UNKNOWN`, or a connection lost or timed out after a statement was sent; determine whether the write applied before retrying |
 
-[Transaction files](TRANSACTIONS.md#transaction-files) retry known retryable errors; one-shot and interactive statements are not retried.
+[Transaction files](TRANSACTIONS.md#transaction-files) retry known retryable errors; one-shot and interactive statements are not retried, except a write with an ID under [`--retry-id`](TRANSACTIONS.md#request-ids).
 Watches reconnect unless `--no-reconnect` is supplied; see [Connection](CONNECTION.md#watch-reconnection).
 The interactive shell prints recoverable statement errors and continues. If the connection becomes unusable, the shell prints the error once using that line's output mode and exits with its error status.
 A successful `KILL CONNECTION` that targets the shell's own connection prints `killed = true` and `reason = self_kill`, then exits successfully.
@@ -343,6 +356,21 @@ When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mo
 `present_blocks` counts occupied block positions, including those with zero or NULL values. The server publishes the chunk and present-block counts together when a transaction commits.
 The memory counters are `cache_bytes` for loaded chunks, `history_bytes` for retained transaction state and `feed_bytes` for live feed memory. `open_transactions` counts registered snapshots for the table, including transactions that have yet to read it. The disk breakdown reports `image_bytes`, `wal_bytes`, `archive_bytes` for the table's local feed files and `index_bytes` for its coordinate and secondary indexes. `wal_archive_bytes` measures the continuous WAL archive separately and is null when `wal_archive_state` is `disabled` or `unavailable`. See the [table stats reference](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/table-stats.md).
 
+## Write areas and several chunks
+
+These statements need a server that reports `area_writes` in `hello`. Each one commits all its chunks together or changes nothing.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "SET AREA 0 0 TO 3 3 IN world kind = 1 WHERE kind = 0"
+chunk-cli --uri "$CHUNKDB_URI" "SET BLOCKS -1 0 TO 1 0 IN world kind = 1 WHERE NOT EXISTS"
+chunk-cli --uri "$CHUNKDB_URI" --json "DELETE AREA AROUND 0 0 RADIUS 2 FROM world WHERE kind = 1 RETURNING OLD kind"
+chunk-cli --uri "$CHUNKDB_URI" --in a.bin --in 2=b.bin 'SET CHUNKS IN world (0 0 $1 IF VERSION 17), (1 0 $2 IF ABSENT)'
+```
+
+AREA takes chunk coordinates and BLOCKS takes block coordinates. Without WHERE, SET changes only present blocks. With WHERE it also creates blocks where the condition is true.
+SET CHUNKS takes one full chunk form for each chunk, such as the files that `--out` writes. The CLI checks every form against the current schema before it sends the batch. If a condition fails, `VERSION_MISMATCH` names the `chunk` and its `current` version, and exits 2.
+These writes take a final `TAG $n` and no ID of their own. To repeat an area write safely, put it in a [transaction file with an ID](TRANSACTIONS.md#request-ids). Transaction files take no parameter files, so run SET CHUNKS in the shell after `--id <id> BEGIN`. See [area writes](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/area-writes.md) for the rules and limits.
+
 ## Find blocks by value
 
 On a table with a fixed-width block column `kind`, enable `secondary_indexes` as an administrator, then create an index and look up values.
@@ -367,25 +395,28 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | --- | --- |
 | GET BLOCK, SET BLOCK, DELETE BLOCK, AGGREGATE CHUNK, AREA or BLOCKS | Statement. Use `--in` for `$n` values. |
 | GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
+| SET AREA, SET BLOCKS, DELETE AREA, DELETE BLOCKS, SET CHUNKS | Statement. See [Write areas and several chunks](#write-areas-and-several-chunks). |
 | PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
 | TAG | Append `TAG $n` to a write and pass its bytes with `--in`. See [Tag a write](FEED.md#tag-a-write). |
+| ID, SHOW COMMIT | `--id <id>` before the statement, or `ID $n` with `--in`. See [Request IDs](TRANSACTIONS.md#request-ids). |
 | CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES, SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE | Statement |
 | CREATE INDEX, DROP INDEX | Statement. See [Find blocks by value](#find-blocks-by-value). |
 | PROMOTE TABLE | Statement on a single follower address. See [Promote a follower](CONNECTION.md#promote-a-follower). |
+| SHOW REPLICATION GROUP | Statement at [one address](CONNECTION.md#one-members-view). Use `group` to include roles observed across seeds. |
+| ALTER REPLICATION GROUP ADD MEMBER, ALTER REPLICATION GROUP REMOVE MEMBER | Statement with `--managed` on servers that support membership changes. |
 | CHECK TABLE | Statement. See [Check for damaged chunks](BACKUP.md#check-for-damaged-chunks). |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
-| BEGIN [READ ONLY or TAG $1], COMMIT, ROLLBACK | Shell lines. Use `--in <file> BEGIN TAG $1` to tag a transaction. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
+| BEGIN [READ ONLY, or TAG $n and ID $n], COMMIT, ROLLBACK | Shell lines. Use `--in <file> BEGIN TAG $1` to tag a transaction and `--id <id> BEGIN` to give it an ID. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |
 | WATCH, ACK, UNWATCH | `watch <table>` starts the stream, sends ACK for a slot and sends UNWATCH on Ctrl-C. Repeat `--channel <name>` to filter by message channel. See [Feed](FEED.md). |
 | WATCH AREA | `watch <table> --area-input` reads replacement statements from stdin. See [Feed](FEED.md#replace-the-watched-areas). |
 | WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
-| SHOW REPLICATION GROUP | Statement on one endpoint. See [Managed replication](CONNECTION.md#managed-replication). |
 | REPLICATION HELLO, REPLICATION FETCH | Raw statements in a dedicated peer shell on one endpoint. |
 | CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE and DROP take IF EPOCH. SHOW SLOTS accepts ON and PREFIX. See [Feed](FEED.md). |
-| APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). The server refuses APPLY GROUP until commit-group replication is available. |
+| APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). APPLY GROUP takes one push file for each table of a transaction. |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |
-| PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], RESTORE TABLE, RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement. Ctrl-C sends CANCEL for a running one-shot statement. See [Backup](BACKUP.md). |
+| PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], RESTORE TABLE [AS name] [ALLOW SPLIT], RELOAD TLS, SHOW CONNECTIONS, CANCEL, KILL CONNECTION | Statement. Ctrl-C sends CANCEL for a running one-shot statement. See [Backup](BACKUP.md). |
 | BACKUP STREAM | `backup --stream <file>`, or `--out <file> BACKUP STREAM` in the shell. See [Backup](BACKUP.md#save-a-remote-backup). |
 | HELLO, AUTH | Sent during connection setup using the connection and login options. Use `hello` to print the accepted greeting. See [Connection](CONNECTION.md#session-options). |
 

@@ -17,7 +17,7 @@ const MaxMessageBytes = 16384
 func ReadParameters(client *chunkclient.Client, statement string, files []string) ([][]byte, error) {
 	var parameters [][]byte
 	tagIndex, tagOffset := writeTagParameter(statement)
-	beforeTag := statement
+	beforeTag := withoutID(statement)
 	if tagOffset != 0 {
 		beforeTag = statement[:tagOffset]
 	}
@@ -44,7 +44,25 @@ func ReadParameters(client *chunkclient.Client, statement string, files []string
 			return nil, fmt.Errorf("read %s: %w", files[tagIndex-1], err)
 		}
 	}
-	shape, rawChunk := rawChunkShapeOf(statement)
+	var id []byte
+	idIndex, _ := IDParameter(statement)
+	if idIndex > 0 && idIndex <= len(files) && files[idIndex-1] != "" {
+		id, err = readIDFile(files[idIndex-1])
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", files[idIndex-1], err)
+		}
+	}
+	forms := map[int]bool{}
+	var columns []string
+	table, list, isList := chunkListForms(statement)
+	if isList {
+		forms = list
+	} else if shape, rawChunk := rawChunkShapeOf(statement); rawChunk {
+		table, columns = shape.table, shape.columns
+		forms[shape.parameter] = true
+	}
+	// Forms of one statement share a description of their table.
+	var form *chunkImport
 	for i, file := range files {
 		var data []byte
 		switch {
@@ -54,8 +72,15 @@ func ReadParameters(client *chunkclient.Client, statement string, files []string
 			data = tag
 		case i+1 == messageIndex:
 			data = message
-		case rawChunk && i+1 == shape.parameter:
-			data, err = readChunkImport(client, shape.table, file, shape.columns...)
+		case i+1 == idIndex:
+			data = id
+		case forms[i+1]:
+			if form == nil {
+				form, err = newChunkImport(client, table, columns...)
+			}
+			if err == nil {
+				data, err = form.read(file)
+			}
 		default:
 			data, err = os.ReadFile(file)
 		}

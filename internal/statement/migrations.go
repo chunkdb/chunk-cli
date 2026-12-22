@@ -183,7 +183,12 @@ func validateMigrationUnit(statement string) error {
 	return nil
 }
 
-func RunMigrations(client *chunkclient.Client, steps []MigrationStep, stdout io.Writer, json bool) error {
+type migrationClient interface {
+	Info() *chunkclient.ServerInfo
+	Do(string, ...[]byte) (chunkclient.Value, error)
+}
+
+func RunMigrations(client migrationClient, steps []MigrationStep, stdout io.Writer, json bool) error {
 	if info := client.Info(); info != nil {
 		for _, step := range steps {
 			if size := len("MIGRATE '' \r\n") + len(step.name) + len(step.statement); uint64(size) > info.MaxLineBytes {
@@ -211,7 +216,7 @@ func RunMigrations(client *chunkclient.Client, steps []MigrationStep, stdout io.
 	return nil
 }
 
-func ListMigrations(client *chunkclient.Client, stdout io.Writer, opts Options) error {
+func ListMigrations(client migrationClient, stdout io.Writer, opts Options) error {
 	reply, err := client.Do("SHOW MIGRATIONS")
 	if err != nil {
 		return err
