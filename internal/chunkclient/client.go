@@ -70,6 +70,7 @@ type ServerInfo struct {
 type ReplicationInfo struct {
 	Role     string
 	ReadOnly bool
+	Group    *ReplicationGroup
 }
 
 // Request is one statement and its parameter frames ($1 … $n). A nil

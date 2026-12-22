@@ -21,6 +21,7 @@ import (
 type Options struct {
 	URI            string
 	Endpoints      []chunkuri.Endpoint
+	Managed        bool
 	Table          string
 	User           string
 	PasswordFile   string
@@ -37,6 +38,7 @@ type Target struct {
 	opts      Options
 	endpoints []chunkuri.Parsed
 	table     string
+	group     *groupRoute
 }
 
 func NewTarget(opts Options, statements ...string) (Target, error) {
@@ -53,10 +55,10 @@ func newTarget(opts Options, watchTable string, catalog bool, statements ...stri
 		return Target{}, err
 	}
 	target := Target{opts: opts, endpoints: []chunkuri.Parsed{uri}}
-	if len(uri.Alternates) == 0 && len(opts.Endpoints) == 0 {
+	if !opts.Managed && len(uri.Alternates) == 0 && len(opts.Endpoints) == 0 {
 		return target, nil
 	}
-	if catalog {
+	if catalog && !opts.Managed {
 		return Target{}, errors.New("watch --catalog requires one endpoint because its position belongs to that server")
 	}
 	if 1+len(uri.Alternates)+len(opts.Endpoints) > chunkuri.MaxEndpoints {
@@ -73,6 +75,16 @@ func newTarget(opts Options, watchTable string, catalog bool, statements ...stri
 		}
 		seen[key] = true
 		target.endpoints = append(target.endpoints, candidate)
+	}
+
+	if opts.Managed {
+		target.group = &groupRoute{}
+		for _, statement := range statements {
+			if err := target.CheckStatement(statement); err != nil {
+				return Target{}, err
+			}
+		}
+		return target, nil
 	}
 
 	target.table = watchTable
@@ -104,14 +116,14 @@ func newTarget(opts Options, watchTable string, catalog bool, statements ...stri
 
 func (t Target) FirstEndpoint() chunkuri.Parsed { return t.endpoints[0] }
 
-func (t Target) Multi() bool { return len(t.endpoints) > 1 }
+func (t Target) Routed() bool { return t.group != nil || len(t.endpoints) > 1 }
 
 func (t Target) CheckStatement(statement string) error {
 	table, local := routingPrefix(statement)
 	if local != "" {
 		return directEndpointRequired(local)
 	}
-	if table != "" && table != t.table {
+	if t.group == nil && table != "" && table != t.table {
 		return routingTableMismatch(table, t.table)
 	}
 	return nil
@@ -132,19 +144,46 @@ type DiscoveryError struct{ message string }
 func (e *DiscoveryError) Error() string { return e.message }
 
 type PrimaryLocation struct {
-	URI   chunkuri.Parsed
-	Epoch string
+	URI      chunkuri.Parsed
+	Epoch    string
+	MemberID string
+	Term     uint64
+	group    chunkclient.GroupIdentity
+}
+
+// DialRelated opens a second socket for CANCEL or a watch schema lookup.
+// Process-local IDs and schema reads must stay with the original server.
+func (t Target) DialRelated(ctx context.Context, location PrimaryLocation, login chunkclient.Login) (*chunkclient.Client, error) {
+	client, err := Dial(ctx, t.opts, location.URI, login)
+	if err != nil || t.group == nil {
+		return client, err
+	}
+	info := client.Info()
+	if !info.Supports("quorum_failover") || info.Replication == nil || info.Replication.Group == nil ||
+		info.Replication.Group.GroupIdentity != location.group || info.Replication.Group.MemberID != location.MemberID {
+		_ = client.Close()
+		return nil, errors.New("replication member changed during reconnect")
+	}
+	if !info.Replication.Group.Serving() || info.Replication.Group.Term != location.Term {
+		_ = client.Close()
+		return nil, &DiscoveryError{"replication leadership changed during reconnect"}
+	}
+	return client, nil
 }
 
 func (p PrimaryLocation) Same(other PrimaryLocation) bool {
-	return p.URI.Host == other.URI.Host && p.URI.Port == other.URI.Port && p.Epoch == other.Epoch
+	return p.URI.Host == other.URI.Host && p.URI.Port == other.URI.Port && p.Epoch == other.Epoch &&
+		p.MemberID == other.MemberID && p.Term == other.Term
 }
 
 // Open tries each address in list order, retaining the authenticated
 // connection that reported the writable table. Ambiguous or incomplete role
 // observations require another sweep before sending any user statement.
 func (t Target) Open(ctx context.Context, login chunkclient.Login) (*chunkclient.Client, PrimaryLocation, error) {
-	if !t.Multi() {
+	if t.group != nil {
+		return t.openGroup(ctx, login, nil)
+	}
+	if !t.Routed() {
 		endpoint := t.endpoints[0]
 		client, err := Dial(ctx, t.opts, endpoint, login)
 		return client, PrimaryLocation{URI: endpoint}, err
@@ -197,12 +236,16 @@ func (t Target) Open(ctx context.Context, login chunkclient.Login) (*chunkclient
 	return client, primary, nil
 }
 
-func (t Target) probe(ctx context.Context, endpoint chunkuri.Parsed, login chunkclient.Login) (*chunkclient.Client, string, string, error) {
+func (t Target) probeContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	timeout := t.opts.Timeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (t Target) probe(ctx context.Context, endpoint chunkuri.Parsed, login chunkclient.Login) (*chunkclient.Client, string, string, error) {
+	ctx, cancel := t.probeContext(ctx)
 	defer cancel()
 	client, err := Dial(ctx, t.opts, endpoint, login)
 	if err != nil {
@@ -252,16 +295,19 @@ func discoveryRecoveryRequired(err error) bool {
 	return false
 }
 
-func (t Target) openWithRetry(ctx context.Context, login chunkclient.Login) (*chunkclient.Client, PrimaryLocation, error) {
-	for attempt := 0; ; attempt++ {
+func (t Target) openWithRetry(ctx context.Context, login chunkclient.Login, attempt *int) (*chunkclient.Client, PrimaryLocation, error) {
+	for {
+		if *attempt > 0 {
+			if err := RetryPause(ctx, *attempt-1); err != nil {
+				return nil, PrimaryLocation{}, err
+			}
+		}
 		client, endpoint, err := t.Open(ctx, login)
 		var unavailable *DiscoveryError
-		if attempt >= MaxRetries || !errors.As(err, &unavailable) {
+		if *attempt >= MaxRetries || !errors.As(err, &unavailable) {
 			return client, endpoint, err
 		}
-		if err := RetryPause(ctx, attempt); err != nil {
-			return nil, PrimaryLocation{}, err
-		}
+		*attempt++
 	}
 }
 
@@ -273,8 +319,10 @@ func (t Target) Rediscover(ctx context.Context, login chunkclient.Login) {
 	}
 }
 
-func NeedsRediscovery(client *chunkclient.Client, err error) bool {
-	return TransportFailure(client.Broken()) || HasServerReason(err, "INVALID_ARGUMENT", "follower")
+func (t Target) NeedsRediscovery(client *chunkclient.Client, err error) bool {
+	return t.Routed() && (TransportFailure(client.Broken()) ||
+		t.group == nil && HasServerReason(err, "INVALID_ARGUMENT", "follower") ||
+		client.Broken() == nil && t.NoteLeaderRefusal(err))
 }
 
 func HasServerReason(err error, code, reason string) bool {
@@ -283,12 +331,13 @@ func HasServerReason(err error, code, reason string) bool {
 }
 
 func (t Target) OpenCommand(login chunkclient.Login) (*chunkclient.Client, PrimaryLocation, error) {
-	if !t.Multi() {
+	if !t.Routed() {
 		return t.Open(context.Background(), login)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return t.openWithRetry(ctx, login)
+	attempt := 0
+	return t.openWithRetry(ctx, login, &attempt)
 }
 
 func Dial(ctx context.Context, opts Options, endpoint chunkuri.Parsed, login chunkclient.Login) (*chunkclient.Client, error) {

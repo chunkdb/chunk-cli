@@ -12,6 +12,9 @@ func (c *Client) PrimaryEpoch(table string) (epoch, refusal string, err error) {
 	if info == nil || !info.Supports("failover") || info.Replication == nil {
 		return "", "HELLO did not report failover metadata", nil
 	}
+	if info.Replication.Group != nil {
+		return "", "managed replication requires --managed", nil
+	}
 	switch info.Replication.Role {
 	case "primary", "follower", "mixed", "unknown":
 	default:

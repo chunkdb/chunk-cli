@@ -184,12 +184,28 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 		}
 	}
 	if replication, found := reply.Lookup("replication"); found {
+		if err := validateReplyFields("HELLO", reply, replyField{"replication", KindMap, false}); err != nil {
+			return err
+		}
 		role, _ := replication.Lookup("role")
 		readOnly, _ := replication.Lookup("read_only")
 		if replication.Kind != KindMap || role.Kind != KindBulk || readOnly.Kind != KindBool {
 			return bad("replication")
 		}
 		info.Replication = &ReplicationInfo{Role: string(role.Bulk), ReadOnly: readOnly.Bool}
+		if group, found := replication.Lookup("group"); found {
+			if err := validateReplyFields("HELLO replication", replication, replyField{"group", KindMap, false}); err != nil {
+				return err
+			}
+			parsed, err := parseGroupIdentity("HELLO replication.group", group)
+			if err != nil {
+				return err
+			}
+			info.Replication.Group = &parsed
+		}
+	}
+	if info.Supports("quorum_failover") && (info.Replication == nil || info.Replication.Group == nil) {
+		return bad("replication.group")
 	}
 	return nil
 }

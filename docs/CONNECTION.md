@@ -75,6 +75,35 @@ The server applies `client_name` and `statement_timeout_ms`. It applies `default
 `features` lists supported protocol capabilities. For storage features and their raw masks, use `SHOW STATUS` with `MONITOR` or `ADMIN` on `*`.
 Set `--hello-option block_value_lookup=true` to require explicit scan permission for large rectangular GET BLOCKS WHERE without a usable index. See [Find blocks by value](COMMANDS.md#find-blocks-by-value) and the server's [HELLO capabilities](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/hello-features.md).
 
+## Managed replication groups
+
+Use `group` with MONITOR or ADMIN on `*` to inspect a managed group, including during an election.
+Supply up to eight distinct seeds in the URI and repeated `--endpoint` flags. Each seed uses the same login and TLS options.
+
+```sh
+GROUP_URI='chunks://admin@a.example:4242,b.example:4242/'
+chunk-cli --uri "$GROUP_URI" group
+chunk-cli --uri 'chunks://admin@a.example/' --endpoint b.example --json group
+chunk-cli --uri "$GROUP_URI" --managed shell
+chunk-cli --uri "$GROUP_URI" --managed watch world
+```
+
+The result includes the `SHOW REPLICATION GROUP` roster, write and election fences, and the reported `term`, `leader_id` and `leader_endpoint` when available.
+In `voters`, `incoming_voters` and `learners`, `role` is the member's own report for that term or `unknown` if unavailable.
+Use `chunk-cli --uri 'chunks://admin@a.example/' 'SHOW REPLICATION GROUP'` for one server's own view.
+
+`--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
+The CLI checks the group ID, genesis and roster digest across logins. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
+If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. Ctrl-C interrupts these waits.
+
+On servers that accept membership changes, an administrator can add a provisioned learner with `chunk-cli --uri "$GROUP_URI" --managed "ALTER REPLICATION GROUP ADD MEMBER 'd'"`. A committed change prints `OK`.
+The server can still reject application writes with `INVALID_ARGUMENT reason=replication_fenced`. The CLI reports this refusal without retrying.
+
+Outside a transaction, `INVALID_ARGUMENT` with `reason=not_leader`, `stale_term` or `no_quorum` triggers a fresh login and a retry of the refused statement with the same parameters. The same five waits bound rediscovery and resubmission together.
+The CLI never resends a write after losing the reply or receiving `OUTCOME_UNKNOWN`. A one-shot command with an unknown outcome exits 5. Check the committed roster after an uncertain membership change.
+The shell reconnects after transport loss. If a transaction was interrupted, enter `ROLLBACK` at `chunk!>` before running another statement. A transaction file exits on a leadership refusal.
+See [Watch reconnection](#watch-reconnection) for stream positions and `--no-reconnect`.
+
 ## Several addresses for one table
 
 Put comma-separated addresses in the URI authority, or append addresses with repeated `--endpoint <host[:port]>` flags.
@@ -87,7 +116,7 @@ chunk-cli --uri 'chunks://bot@db-a.example/' --endpoint db-b.example --table wor
 chunk-cli --uri 'chunks://bot@db-a.example,db-b.example/' watch world --after "$position"
 ```
 
-For several addresses, a table watch routes by its named table. When omitted, the watch takes its table from `--table` or the URI path.
+Without `--managed`, a table watch with several addresses routes by its named table. When omitted, the watch takes its table from `--table` or the URI path.
 Other commands use `--table`, then the URI path, then the table named by a data statement, DESCRIBE, CREATE INDEX or DROP INDEX.
 The shell requires an explicit routing table. A transaction file can infer it from its statements. Data statements on a routed connection must name the same table.
 Use a single address for transactions spanning several tables.
@@ -149,8 +178,9 @@ See [Commands](COMMANDS.md) for all options.
 ## Watch reconnection
 
 `watch` reconnects after a transport failure using the same login, TLS settings, filters, slot and partition selection.
-With several addresses it rediscovers the table's primary on each attach, including after a terminal `INTERNAL reason=watch_feed_failed` reply.
-A slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address or table epoch. If discovery finds the same primary, the watch exits with the original error.
+With `--managed`, table, replication and catalog watches rediscover the leader on each attach and after a leadership refusal.
+Table routing rediscovers the table's primary on each attach. Both modes reconnect after a terminal `INTERNAL reason=watch_feed_failed` reply.
+A slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address, table epoch, group member or election term. If discovery finds the same primary, the watch exits with the original error.
 For ordinary and manual slot watches, it resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
 Until an event is printed, it keeps the requested `--after` position or, with no `--after`, the initial table watch start position.
 Table watches with `--area-input` resume with the last confirmed replacement areas.

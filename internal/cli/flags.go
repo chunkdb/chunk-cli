@@ -44,6 +44,7 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 		return nil
 	})
 	fs.StringVar(&opts.Table, "table", "", "routing table for a multi-address connection")
+	fs.BoolVar(&opts.Managed, "managed", false, "use the URI and endpoints as managed replication group seeds")
 	fs.StringVar(&opts.User, "user", "", "the user to log in as (preferred over the URI's user)")
 	fs.StringVar(&opts.PasswordFile, "password-file", "", "read the login password from the file's first line")
 	fs.DurationVar(&opts.Timeout, "timeout", 5*time.Second, "network timeout")

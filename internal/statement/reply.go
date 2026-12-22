@@ -76,6 +76,11 @@ func validateStatementReply(statement string, words []string, info read.Info, re
 			return chunkclient.ValidateUsers(reply)
 		case "STATUS":
 			return chunkclient.ValidateStatus(reply)
+		case "REPLICATION":
+			if len(words) >= 3 && strings.EqualFold(words[2], "GROUP") {
+				_, err := chunkclient.ParseReplicationGroup(reply)
+				return err
+			}
 		case "TABLE":
 			return chunkclient.ValidateTableStats(reply)
 		case "SLOTS":

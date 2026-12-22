@@ -17,12 +17,8 @@ import (
 // BEGIN, COMMIT and ROLLBACK run on the shell's connection, and the prompt
 // shows an open transaction; leaving the shell closes the connection, which
 // rolls an open transaction back.
-func RunShell(client *chunkclient.Client, term output.Console, stdout io.Writer, defaults Options, target connect.Target, login chunkclient.Login) int {
-	defer func() {
-		if client != nil {
-			_ = client.Close()
-		}
-	}()
+func RunShell(session *connect.Session, term output.Console, stdout io.Writer, defaults Options) int {
+	target := session.Target
 	stderr := term.Out
 	txn := &Transaction{}
 	interrupted := false
@@ -66,14 +62,14 @@ func RunShell(client *chunkclient.Client, term output.Console, stdout io.Writer,
 			}
 			continue
 		}
-		if err == nil && target.Multi() {
+		if err == nil && target.Routed() {
 			err = target.CheckStatement(statement)
 		}
 		wasOpen := txn.open
 		if err == nil {
-			err = Execute(client, txn, statement, opts, stdout, term)
+			err = ExecuteSession(session, txn, statement, opts, stdout, term)
 		}
-		broken := client.Broken()
+		broken := session.Broken()
 		if err == nil && broken != nil {
 			if errors.Is(broken, chunkclient.ErrSelfKilled) {
 				return 0
@@ -84,12 +80,10 @@ func RunShell(client *chunkclient.Client, term output.Console, stdout io.Writer,
 			continue
 		}
 		exit := output.PrintError(stderr, err, opts.JSON)
-		if target.Multi() && connect.NeedsRediscovery(client, err) {
-			_ = client.Close()
+		if target.NeedsRediscovery(session.Client, err) {
 			interrupted = wasOpen || ControlOf(statement) == Begin
 			*txn = Transaction{}
-			client, _, err = target.OpenCommand(login)
-			if err != nil {
+			if err := session.Reconnect(); err != nil {
 				return output.PrintError(stderr, err, opts.JSON)
 			}
 		} else if broken != nil {
@@ -132,6 +126,7 @@ Feeds
   Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
   A slot watch sends ACK as it prints events. Ctrl-C sends UNWATCH.
 Server
+  SHOW REPLICATION GROUP, ALTER REPLICATION GROUP ADD MEMBER | REMOVE MEMBER
   PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], --out <file> BACKUP STREAM,
   RESTORE TABLE, RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION

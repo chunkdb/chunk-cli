@@ -1,6 +1,9 @@
 package testwire
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	SuccessorEpoch         = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -13,6 +16,35 @@ func PrimaryHello(role, readOnly string) Exchange {
 	hello := strings.Replace(Hello(), "%8\r\n", "%10\r\n", 1)
 	hello += Bulk("features") + "*1\r\n" + Bulk("failover")
 	hello += Bulk("replication") + Map("role", Bulk(role), "read_only", readOnly)
+	return Exchange{Command: "HELLO 3", Reply: hello}
+}
+
+func GroupFields(member, role, leader string, term uint64) []string {
+	writes, elections, endpoint := "#t\r\n", "#f\r\n", ""
+	if role == "leader" {
+		writes = "#f\r\n"
+	}
+	if role == "" || role == "fenced" {
+		elections = "#t\r\n"
+	}
+	if leader != "" {
+		endpoint = "chunks://" + leader + ".example:4242/"
+	}
+	fields := []string{"state", Bulk("bootstrapped"), "writes_fenced", writes, "elections_fenced", elections,
+		"group_id", Bulk(Epoch), "member_id", Bulk(member), "genesis", Bulk(strings.Repeat("b", 64)),
+		"roster_digest", Bulk(strings.Repeat("c", 64))}
+	if role != "" {
+		fields = append(fields, "role", Bulk(role), "term", fmt.Sprintf(":%d\r\n", term),
+			"leader_id", Bulk(leader), "leader_endpoint", Bulk(endpoint))
+	}
+	return fields
+}
+
+func GroupHello(member, role, leader string, term uint64) Exchange {
+	hello := strings.Replace(Hello(), "%8\r\n", "%10\r\n", 1)
+	hello += Bulk("features") + "*2\r\n" + Bulk("failover") + Bulk("quorum_failover")
+	hello += Bulk("replication") + Map("role", Bulk("unknown"), "read_only", "#t\r\n",
+		"group", Map(GroupFields(member, role, leader, term)...))
 	return Exchange{Command: "HELLO 3", Reply: hello}
 }
 

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
@@ -12,7 +13,56 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
 	"github.com/chunkdb/chunk-cli/v2/internal/cli"
+	"github.com/chunkdb/chunk-cli/v2/internal/testwire"
 )
+
+func TestManagedLeaderHintTLS(t *testing.T) {
+	certPath, keyPath := writeTLSFixture(t)
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := func(hello testwire.Exchange, leader bool) (string, <-chan error) {
+		t.Helper()
+		listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { listener.Close() })
+		done := make(chan error, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				done <- err
+				return
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(4 * time.Second))
+			reader := bufio.NewReader(conn)
+			if err = testwire.ExpectLine(reader, hello.Command); err == nil {
+				_, err = io.WriteString(conn, hello.Reply)
+			}
+			if leader && err == nil {
+				if err = testwire.ExpectLine(reader, testwire.FirstWrite); err == nil {
+					_, err = io.WriteString(conn, ":9\r\n")
+				}
+			}
+			done <- err
+		}()
+		return "chunks://" + listener.Addr().String() + "/", done
+	}
+	leader, ld := serve(testwire.GroupHello("b", "leader", "b", 8), true)
+	hello := testwire.GroupHello("a", "follower", "b", 8)
+	hello.Reply = strings.Replace(hello.Reply, testwire.Bulk("chunks://b.example:4242/"), testwire.Bulk(leader), 1)
+	seed, sd := serve(hello, false)
+	var out, stderr bytes.Buffer
+	code := cli.Run([]string{"--managed", "--tls-ca", certPath, "--uri", seed, testwire.FirstWrite}, nil, &out, &stderr)
+	if code != 0 || out.String() != "9\n" || stderr.Len() != 0 {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	testwire.Wait(t, ld)
+	testwire.Wait(t, sd)
+}
 
 const otherConnection = "AUTH_FAILED reason=channel_binding the login is bound to another TLS connection"
 

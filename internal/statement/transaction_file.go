@@ -119,7 +119,7 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 			})
 			// Closing discards any open transaction before the next attempt.
 			_ = client.Close()
-			if target.Multi() && connect.NeedsRediscovery(client, err) {
+			if target.NeedsRediscovery(client, err) {
 				target.Rediscover(ctx, login)
 				return err
 			}

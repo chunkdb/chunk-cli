@@ -46,7 +46,7 @@ func routingPrefix(statement string) (table, local string) {
 	case equal(verb, "COMPACT") && equal(second, "TOMBSTONES"):
 		table, _ = cql.Word(tail)
 		return table, ""
-	case equal(verb, "HELLO"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"),
+	case equal(verb, "HELLO"), equal(verb, "REPLICATION"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"),
 		equal(verb, "PROMOTE"), equal(verb, "RELOAD"), equal(verb, "FLUSH"),
 		equal(verb, "BACKUP"), equal(verb, "RESTORE"), equal(verb, "RECOVER"):
 		return "", verb

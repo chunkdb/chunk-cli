@@ -16,6 +16,7 @@ chunk-cli [options] backup --stream <file>
 chunk-cli [options] migrate <file>
 chunk-cli [options] migrations
 chunk-cli [options] hello
+chunk-cli [options] group
 chunk-cli version
 chunk-cli help
 ```
@@ -25,6 +26,9 @@ chunk-cli help
 | Option | Meaning |
 | --- | --- |
 | `--uri <URI>` | Connection URI; default `chunk://127.0.0.1:4242/` |
+| `--endpoint <host[:port]>` | Append an address to the URI list. Repeat for more addresses. |
+| `--managed` | Use the addresses as seeds and connect to the [managed replication group leader](CONNECTION.md#managed-replication-groups). |
+| `--table <name>` | Select the routing table for [table primary discovery](CONNECTION.md#several-addresses-for-one-table) or the default table for `watch`. |
 | `--user <name>` | Override the URI's login user |
 | `--password-file <file>` | Read the login password from the first line |
 | `--timeout <duration>` | Request timeout, including typed area validation; for BACKUP STREAM it bounds the start reply and each bulk frame. Default `5s`. |
@@ -365,6 +369,8 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | CREATE TABLE, ALTER TABLE, DROP TABLE, RECOVER TABLE, SWAP TABLES, SHOW TABLES, DESCRIBE, SHOW STATUS, ENABLE FEATURE | Statement |
 | CREATE INDEX, DROP INDEX | Statement. See [Find blocks by value](#find-blocks-by-value). |
 | PROMOTE TABLE | Statement on a single follower address. See [Promote a follower](CONNECTION.md#promote-a-follower). |
+| SHOW REPLICATION GROUP | Statement at one address. Use `group` to include roles observed across seeds. |
+| ALTER REPLICATION GROUP ADD MEMBER, ALTER REPLICATION GROUP REMOVE MEMBER | Statement with `--managed` on servers that support membership changes. |
 | CHECK TABLE | Statement. See [Check for damaged chunks](BACKUP.md#check-for-damaged-chunks). |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
 | BEGIN [READ ONLY or TAG $1], COMMIT, ROLLBACK | Shell lines. Use `--in <file> BEGIN TAG $1` to tag a transaction. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |

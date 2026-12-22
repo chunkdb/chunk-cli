@@ -40,6 +40,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		return err
 	}
 	endpoint := target.FirstEndpoint()
+	primary := connect.PrimaryLocation{URI: endpoint}
 	login, err := connect.Login(opts, endpoint, term)
 	if err != nil {
 		return err
@@ -50,7 +51,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	lookup := func(describe *chunkclient.Client, rejoining bool) (*chunkclient.Schema, error) {
 		var err error
 		if describe == nil {
-			describe, err = connect.Dial(ctx, opts, endpoint, login)
+			describe, err = target.DialRelated(ctx, primary, login)
 			if err != nil {
 				return nil, err
 			}
@@ -120,7 +121,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	}
 	// Replication carries parameter bytes and needs no schema lookup.
 	needsSchema := !watch.catalog && !watch.replication
-	if needsSchema && !target.Multi() {
+	if needsSchema && !target.Routed() {
 		if err := initialSchema(nil); err != nil {
 			return err
 		}
@@ -141,8 +142,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		before := position
 		err = nil
 		var stream *chunkclient.Client
-		var primary connect.PrimaryLocation
-		if target.Multi() {
+		if target.Routed() {
 			stream, primary, err = target.Open(ctx, login)
 			if err != nil {
 				err = &watchConnectionError{err}
@@ -151,7 +151,6 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 					_ = stream.Close()
 					return failedSlot
 				}
-				endpoint = primary.URI
 				failedSlot = nil
 			}
 		}
@@ -174,7 +173,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			if watch.areas != nil {
 				connection.statement = watch.areas.withCurrentArea(watch.statement, watch.initialArea)
 			}
-			if !target.Multi() {
+			if !target.Routed() {
 				stream, err = connect.Dial(ctx, opts, endpoint, login)
 			}
 			if err != nil {
@@ -196,8 +195,8 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		if err == nil || ctx.Err() != nil {
 			return err
 		}
-		slotFailed := primary.Epoch != "" && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
-		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target.Multi()) {
+		slotFailed := (primary.Epoch != "" || primary.MemberID != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
+		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target) {
 			return err
 		}
 		if slotFailed {
@@ -241,13 +240,13 @@ type watchConnectionError struct{ error }
 
 func (e *watchConnectionError) Unwrap() error { return e.error }
 
-func watchCanReconnect(err error, multi bool) bool {
+func watchCanReconnect(err error, target connect.Target) bool {
 	var lost *watchConnectionError
 	if !errors.As(err, &lost) {
 		return false
 	}
 	var unavailable *connect.DiscoveryError
-	return connect.TransportFailure(lost.error) || multi &&
+	return connect.TransportFailure(lost.error) || target.NoteLeaderRefusal(lost.error) || target.Routed() &&
 		(errors.As(lost.error, &unavailable) || connect.HasServerReason(lost.error, "INTERNAL", "watch_feed_failed"))
 }
 
@@ -269,7 +268,7 @@ func runWatchConnection(ctx context.Context, watch Options, stream *chunkclient.
 	defer stream.Close()
 	fetch := func(watchSchemaKey) (*chunkclient.Schema, error) {
 		schema, err := lookup(nil, false)
-		if err != nil && connect.TransportFailure(err) {
+		if err != nil {
 			return nil, &watchConnectionError{err}
 		}
 		return schema, err
@@ -419,7 +418,7 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 		push, err := stream.ReadWatch()
 		if err != nil {
 			var server *chunkclient.ServerError
-			if areaHandled != nil && errors.As(err, &server) && server.Code == "INVALID_ARGUMENT" {
+			if areaHandled != nil && errors.As(err, &server) && server.Code == "INVALID_ARGUMENT" && !connect.IsLeaderRefusal(err) {
 				sendMu.Lock()
 				if pendingArea != "" {
 					if ctx.Err() == nil {

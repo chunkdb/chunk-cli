@@ -17,17 +17,24 @@ import (
 )
 
 // Execute sends one statement and prints its reply. A nil transaction denotes a one-shot statement.
-func Execute(client *chunkclient.Client, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) (err error) {
+func Execute(client *chunkclient.Client, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) error {
+	return ExecuteSession(&connect.Session{Client: client}, txn, statement, opts, stdout, term)
+}
+
+func ExecuteSession(session *connect.Session, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) (err error) {
+	client := session.Client
 	tokens := strings.Fields(statement)
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "WATCH") {
 		return errors.New("WATCH streams use chunk-cli watch <table> or chunk-cli watch --catalog, outside the shell")
 	}
 	inTxn := txn != nil && txn.open
 	if txn != nil {
-		defer func() { err = txn.ended(client, statement, err) }()
+		defer func() { err = txn.ended(session.Client, statement, err) }()
 		if control := ControlOf(statement); control != NoControl {
 			return txn.control(client, control, statement, opts, stdout)
 		}
+	} else if term.Out != nil && session.Location.MemberID == "" {
+		defer session.CancelOnInterrupt(term.Out)()
 	}
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "BACKUP") {
 		words := cql.ReplyTokens(statement)
@@ -74,21 +81,51 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 	info := read.Classify(statement)
 	defer func() {
 		if read.IsMalformedAreaReply(err) {
-			client.RejectReply(err)
+			session.RejectReply(err)
 			if txn != nil {
 				txn.open = false
 			}
 		}
 	}()
-	readLimits, err := read.ReplyLimits(client.Info(), statement, info)
+	// Snapshot parameters once. Recheck negotiated limits on a new leader
+	// and only retry a refusal of the statement itself, never of DESCRIBE
+	// alongside a successful write with RETURNING.
+	withSchema := opts.Out == "" && info.Kind != read.Other && info.Kind != read.Describe && info.Kind != read.ScanIndex
+	var reply chunkclient.Value
+	var replies []chunkclient.Reply
+	send := func(client *chunkclient.Client) error {
+		readLimits, err := read.ReplyLimits(client.Info(), statement, info)
+		if err != nil {
+			return err
+		}
+		if txn == nil && term.Out != nil && session.Location.MemberID != "" {
+			defer session.CancelOnInterrupt(term.Out)()
+		}
+		if !withSchema {
+			reply, err = limitedStatement(client, statement, readLimits, parameters)
+			return err
+		}
+		replies, err = client.Pipeline([]chunkclient.Request{
+			{Statement: "DESCRIBE " + info.Table},
+			{Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
+		})
+		if err != nil {
+			return err
+		}
+		if replies[1].Err != nil {
+			return replies[1].Err
+		}
+		return nil
+	}
+	if inTxn {
+		err = send(client)
+	} else {
+		err = session.Request(send)
+	}
 	if err != nil {
 		return err
 	}
 	if opts.Out != "" {
-		reply, err := limitedStatement(client, statement, readLimits, parameters)
-		if err != nil {
-			return err
-		}
 		if reply.Kind != chunkclient.KindBulk {
 			return fmt.Errorf("--out needs a reply of bytes (such as GET CHUNK), got a %s", reply.Kind)
 		}
@@ -105,11 +142,7 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 		return err
 	}
 
-	if info.Kind == read.Other || info.Kind == read.Describe || info.Kind == read.ScanIndex {
-		reply, err := limitedStatement(client, statement, readLimits, parameters)
-		if err != nil {
-			return err
-		}
+	if !withSchema {
 		if err := validateStatementReply(statement, tokens, info, reply, inTxn); err != nil {
 			return err
 		}
@@ -134,19 +167,6 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 		return output.PrintReply(stdout, reply, opts.JSON)
 	}
 
-	// A read whose reply is decoded by the table's columns: the schema is
-	// read in the same round trip, just before the statement (also inside a
-	// transaction, which runs DESCRIBE).
-	replies, err := client.Pipeline([]chunkclient.Request{
-		{Statement: "DESCRIBE " + info.Table},
-		{Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
-	})
-	if err != nil {
-		return err
-	}
-	if replies[1].Err != nil {
-		return replies[1].Err
-	}
 	if replies[0].Err != nil {
 		return fmt.Errorf("DESCRIBE %s: %w", info.Table, replies[0].Err)
 	}

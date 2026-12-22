@@ -18,11 +18,13 @@ Usage:
   chunk-cli [options] migrate <file>
   chunk-cli [options] migrations
   chunk-cli [options] hello
+  chunk-cli [options] group
   chunk-cli version | help
 
 Options:
   --uri <chunk[s]://user:password@host[:port][,host[:port]...]/[table]>
   --endpoint <host[:port]>  append another endpoint to the URI (repeatable)
+  --managed                 discover the managed group leader from these addresses
   --table <name>            routing table for a multi-address connection
   --user <name>             the user to log in as (preferred over the URI's)
   --password-file <file>    the login password, from the file's first line
@@ -76,6 +78,8 @@ Examples:
   chunk-cli --out chunk.bin "GET CHUNK 0 0 FROM world"
   chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1'
   chunk-cli --uri chunks://admin@db.example:4242/ shell
+  chunk-cli --uri chunks://admin@a.example,b.example/ group
+  chunk-cli --uri chunks://admin@a.example,b.example/ --managed shell
   chunk-cli --new-password-file bot.password "CREATE USER bot PASSWORD"
   chunk-cli "GRANT READ ON world TO bot"
 `)
