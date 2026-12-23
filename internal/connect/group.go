@@ -12,6 +12,7 @@ import (
 
 // Target copies share the identity and term established by the first sweep.
 // A reconnect must never fall back to a different group or an older term.
+// leader is the identity of the member that reported leadership in that term.
 type groupRoute struct {
 	identity chunkclient.GroupIdentity
 	term     uint64
@@ -26,16 +27,21 @@ func (r *groupRoute) observe(g *chunkclient.ReplicationGroup) error {
 	if r.identity.GroupID == "" {
 		r.identity = g.GroupIdentity
 	} else if r.identity != g.GroupIdentity {
-		return errors.New("replication group ID, genesis or roster digest mismatch")
+		return errors.New("replication group ID or genesis mismatch")
+	}
+	// The group ignores the votes of a member that it removed, so the term of
+	// that member can be ahead of every leader.
+	if g.Role == "removed" {
+		return nil
 	}
 	if g.Term > r.term {
 		r.term, r.leader, r.stale = g.Term, "", false
 	}
 	if g.Term == r.term && g.Role == "leader" {
-		if r.leader != "" && r.leader != g.MemberID {
+		if r.leader != "" && r.leader != g.Identity {
 			return fmt.Errorf("conflicting leaders in term %d", g.Term)
 		}
-		r.leader = g.MemberID
+		r.leader = g.Identity
 	}
 	return nil
 }
@@ -79,14 +85,16 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			_ = selected.Close()
 		}
 	}()
-	var hint *chunkclient.ReplicationGroup
+	var hint, shown *chunkclient.ReplicationGroup
 	var failures []string
-	seen := make(map[string]bool)
+	// Two members can share a name while one replaces the other, so seen holds
+	// identities. named holds the names of members that are still in the group.
+	seen, named := make(map[string]bool), make(map[string]bool)
 	for i := 0; i <= len(t.endpoints); i++ {
 		var endpoint chunkuri.Parsed
 		if i == len(t.endpoints) {
 			var ok bool
-			endpoint, ok = t.hintedEndpoint(hint, seen)
+			endpoint, ok = t.hintedEndpoint(hint, seen, named)
 			if !ok {
 				break
 			}
@@ -115,7 +123,7 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			return nil, PrimaryLocation{}, fmt.Errorf("%s: missing managed replication HELLO", endpoint.Address())
 		}
 		g := info.Replication.Group
-		if seen[g.MemberID] || i == len(t.endpoints) && g.MemberID != hint.LeaderID {
+		if seen[g.Identity] || i == len(t.endpoints) && g.MemberID != hint.LeaderID {
 			_ = client.Close()
 			return nil, PrimaryLocation{}, fmt.Errorf("%s: duplicate or unexpected replication member %s", endpoint.Address(), g.MemberID)
 		}
@@ -123,20 +131,28 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			_ = client.Close()
 			return nil, PrimaryLocation{}, fmt.Errorf("%s: %w", endpoint.Address(), err)
 		}
-		seen[g.MemberID] = true
-		if g.LeaderID != "" && g.Term == t.group.term {
+		seen[g.Identity] = true
+		removed := g.Role == "removed"
+		current := !removed && g.Term == t.group.term
+		if !removed {
+			named[g.MemberID] = true
+			if hint != nil && hint.Role == "removed" {
+				hint = nil
+			}
+		}
+		// A removed member can still know the leader when every seed is gone.
+		if g.LeaderID != "" && (current || removed && len(named) == 0) {
 			hint = g
 		}
 		if observed != nil {
-			observed[g.MemberID] = *g
+			observed[g.Identity] = *g
 		}
-		current := g.Term == t.group.term
 		serving := current && g.Serving() && !t.group.stale
 		if !serving {
 			failures = append(failures, fmt.Sprintf("%s: member %s role=%s term=%d writes_fenced=%t",
 				endpoint.Address(), g.MemberID, g.Role, g.Term, g.WritesFenced))
 		}
-		inspect := observed != nil && current && (selected == nil || location.Term < g.Term || g.Role == "leader")
+		inspect := observed != nil && (current && newerMembers(shown, g) || removed && shown == nil)
 		if !serving && !inspect {
 			_ = client.Close()
 			continue
@@ -144,8 +160,8 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 		if selected != nil {
 			_ = selected.Close()
 		}
-		selected = client
-		location = PrimaryLocation{URI: endpoint, MemberID: g.MemberID, Term: g.Term, group: g.GroupIdentity}
+		selected, shown = client, g
+		location = PrimaryLocation{URI: endpoint, Identity: g.Identity, Term: g.Term, group: g.GroupIdentity}
 	}
 	if selected == nil || location.Term < t.group.term {
 		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("no serving replication leader in term %d (%s)", t.group.term, strings.Join(failures, "; "))}
@@ -155,12 +171,20 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 	return client, location, nil
 }
 
+// newerMembers reports whether g knows a later member list than the member
+// chosen so far. A higher configuration index is always the later list. Among
+// equal ones the leader also knows the progress of the others.
+func newerMembers(shown, g *chunkclient.ReplicationGroup) bool {
+	return shown == nil || shown.Role == "removed" || shown.Term < g.Term || shown.ConfigurationIndex < g.ConfigurationIndex ||
+		shown.ConfigurationIndex == g.ConfigurationIndex && g.Role == "leader"
+}
+
 // Follow at most one advisory URI per sweep, only from a verified TLS seed.
 // The destination still has to prove its own identity and leadership.
-func (t Target) hintedEndpoint(hint *chunkclient.ReplicationGroup, seen map[string]bool) (chunkuri.Parsed, bool) {
+func (t Target) hintedEndpoint(hint *chunkclient.ReplicationGroup, seen, named map[string]bool) (chunkuri.Parsed, bool) {
 	endpoint := t.FirstEndpoint()
-	if !endpoint.Secure || t.opts.TLSInsecure || hint == nil || hint.Term != t.group.term ||
-		seen[hint.LeaderID] || seen[t.group.leader] {
+	if !endpoint.Secure || t.opts.TLSInsecure || hint == nil || hint.Role != "removed" && hint.Term != t.group.term ||
+		named[hint.LeaderID] || seen[t.group.leader] {
 		return chunkuri.Parsed{}, false
 	}
 	endpoint.Host, endpoint.Port = hint.LeaderEndpoint.Host, hint.LeaderEndpoint.Port
@@ -173,7 +197,7 @@ func (t Target) hintedEndpoint(hint *chunkclient.ReplicationGroup, seen map[stri
 	return endpoint, true
 }
 
-// InspectGroup adds only observed roles from the reported term. A roster
+// InspectGroup adds only observed roles from the reported term. A member
 // entry by itself says nothing about that member's current election role.
 func (t Target) InspectGroup(ctx context.Context, login chunkclient.Login) (chunkclient.Value, error) {
 	if t.group == nil {
@@ -198,18 +222,18 @@ func (t Target) InspectGroup(ctx context.Context, login chunkclient.Login) (chun
 	if err != nil {
 		return chunkclient.Value{}, err
 	}
-	if group.GroupIdentity != t.group.identity || group.MemberID != location.MemberID || group.Term < location.Term {
+	if group.GroupIdentity != t.group.identity || group.Identity != location.Identity || group.Term < location.Term {
 		return chunkclient.Value{}, errors.New("SHOW REPLICATION GROUP disagrees with HELLO")
 	}
-	observed[group.MemberID] = group.ReplicationGroup
+	observed[group.Identity] = group.ReplicationGroup
 	for _, key := range []string{"voters", "incoming_voters", "learners"} {
 		list, _ := reply.Lookup(key)
 		for i, item := range list.Items {
 			if _, found := item.Lookup("role"); found {
 				continue
 			}
-			id, _ := item.Lookup("member_id")
-			member := observed[string(id.Bulk)]
+			identity, _ := item.Lookup("identity")
+			member := observed[string(identity.Bulk)]
 			role := "unknown"
 			if member.Term == group.Term && member.Role != "" {
 				role = member.Role

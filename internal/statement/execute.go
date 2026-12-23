@@ -35,7 +35,7 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 		}
 	}
 	// A request that can move to another connection follows it with CANCEL.
-	moves := session.Location.MemberID != "" || opts.RetryID > 0
+	moves := session.Location.Identity != "" || opts.RetryID > 0
 	if txn == nil && term.Out != nil && !moves {
 		defer session.CancelOnInterrupt(term.Out)()
 	}

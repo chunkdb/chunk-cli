@@ -412,7 +412,7 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
-| REPLICATION HELLO, REPLICATION FETCH | Raw statements in a dedicated peer shell on one endpoint. |
+| REPLICATION HELLO, REPLICATION FETCH SNAPSHOT, REPLICATION FETCH TREE | Raw statements in a [dedicated peer shell](CONNECTION.md#one-members-view) on one endpoint. Use `--in` for the member record of HELLO. |
 | CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE and DROP take IF EPOCH. SHOW SLOTS accepts ON and PREFIX. See [Feed](FEED.md). |
 | APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). APPLY GROUP takes one push file for each table of a transaction. |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |

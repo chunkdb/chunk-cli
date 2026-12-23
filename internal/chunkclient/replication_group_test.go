@@ -18,13 +18,13 @@ func TestManagedGroupProtocol(t *testing.T) {
 			t.Fatal(group, err)
 		}
 	}
-	id, endpoint := b("node-1"), b("chunks://[::1]:4242/")
-	voter := foundationMap(b("member_id"), id, b("endpoint"), endpoint, b("peer_user"), b("peer_a"))
+	id, endpoint, identity := b("node-1"), b("chunks://[::1]:4242/"), b(strings.Repeat("d", 32))
+	voter := foundationMap(b("member_id"), id, b("identity"), identity, b("endpoint"), endpoint)
 	voters := Value{Kind: KindArray, Items: []Value{voter}}
 	maximum := Value{Kind: KindBigNumber, Text: "18446744073709551615"}
 	fields := []Value{
 		b("state"), b("bootstrapped"), b("group_id"), b(strings.Repeat("a", 32)), b("member_id"), id,
-		b("roster_digest"), b(strings.Repeat("b", 64)), b("genesis"), b(strings.Repeat("c", 64)),
+		b("identity"), identity, b("genesis"), b(strings.Repeat("c", 64)), b("configuration_index"), maximum,
 		b("writes_fenced"), no, b("elections_fenced"), no, b("term"), maximum,
 		b("role"), b("leader"), b("leader_id"), id, b("leader_endpoint"), endpoint, b("future"), yes,
 	}
@@ -34,7 +34,7 @@ func TestManagedGroupProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := info.Replication.Group
-	if g == nil || !g.Serving() || g.Term != math.MaxUint64 || g.LeaderEndpoint.Host != "::1" {
+	if g == nil || !g.Serving() || g.Term != math.MaxUint64 || g.ConfigurationIndex != math.MaxUint64 || g.Identity != string(identity.Bulk) || g.LeaderEndpoint.Host != "::1" {
 		t.Fatal(g)
 	}
 	fields = append(fields, b("voters"), voters, b("commit_term"), maximum, b("commit_index"), maximum)
@@ -43,7 +43,7 @@ func TestManagedGroupProtocol(t *testing.T) {
 	}
 	for name, bad := range map[string]Value{
 		"term": b("1"), "leader_id": b("foreign"), "role": b("learner"), "elections_fenced": yes,
-		"writes_fenced": b("false"), "group_id": b("bad"), "roster_digest": b("bad"), "member_id": b("-"),
+		"writes_fenced": b("false"), "group_id": b("bad"), "identity": b(strings.Repeat("0", 32)), "configuration_index": b("1"), "genesis": b("bad"), "member_id": b("-"),
 		"leader_endpoint": b("chunks://a.example,b.example/"), "commit_index": {Kind: KindInteger, Text: "-1"},
 		"voters": {Kind: KindArray, Items: []Value{voter, voter}},
 	} {
@@ -68,9 +68,9 @@ func TestReplicationGroupStates(t *testing.T) {
 	b := foundationBulk
 	fence := Value{Kind: KindBool, Bool: true}
 	member := b("node_a")
-	id := b(strings.Repeat("a", 32))
+	id, identity := b(strings.Repeat("a", 32)), b(strings.Repeat("d", 32))
 	digest := b(strings.Repeat("b", 64))
-	voter := foundationMap(b("member_id"), member, b("endpoint"), b("chunks://a.example:4242/"), b("peer_user"), b("peer_a"))
+	voter := foundationMap(b("member_id"), member, b("identity"), identity, b("endpoint"), b("chunks://a.example:4242/"))
 	for _, state := range []string{"standalone", "bootstrap_required", "bootstrapped"} {
 		fields := []Value{b("state"), b(state)}
 		replication := []Value{b("role"), b("unknown"), b("read_only"), fence}
@@ -78,7 +78,7 @@ func TestReplicationGroupStates(t *testing.T) {
 		if state != "standalone" {
 			fields = append(fields, b("writes_fenced"), fence, b("elections_fenced"), fence)
 			if state == "bootstrapped" {
-				fields = append(fields, b("group_id"), id, b("member_id"), member, b("genesis"), digest, b("roster_digest"), digest)
+				fields = append(fields, b("group_id"), id, b("member_id"), member, b("identity"), identity, b("genesis"), digest, b("configuration_index"), Value{Kind: KindInteger, Text: "1"})
 				voters.Items = []Value{voter}
 			}
 			replication = append(replication, b("group"), foundationMap(fields...))
@@ -114,7 +114,7 @@ func TestReplicationGroupStates(t *testing.T) {
 				t.Fatal("accepted a bootstrapped group without voters")
 			}
 			fields[len(fields)-1] = voters
-			if group.MemberID != "node_a" || len(status.Voters) != 1 || status.Voters[0].PeerUser != "peer_a" {
+			if group.MemberID != "node_a" || len(status.Voters) != 1 || status.Voters[0] != (ReplicationMember{MemberID: "node_a", Identity: string(identity.Bulk), Endpoint: "chunks://a.example:4242/"}) {
 				t.Fatal(status)
 			}
 			maximum := Value{Kind: KindBigNumber, Text: "18446744073709551615"}
@@ -136,8 +136,9 @@ func TestReplicationGroupMemberSets(t *testing.T) {
 	b := foundationBulk
 	fence := Value{Kind: KindBool, Bool: true}
 	one := Value{Kind: KindInteger, Text: "1"}
+	identity := func(id string) string { return strings.Repeat("0", 31) + id }
 	member := func(id string) Value {
-		return foundationMap(b("member_id"), b(id), b("endpoint"), b("chunks://"+id+".example:4242/"), b("peer_user"), b("peer_"+id))
+		return foundationMap(b("member_id"), b(id), b("identity"), b(identity(id)), b("endpoint"), b("chunks://"+id+".example:4242/"))
 	}
 	set := func(ids ...string) Value {
 		list := Value{Kind: KindArray}
@@ -146,10 +147,13 @@ func TestReplicationGroupMemberSets(t *testing.T) {
 		}
 		return list
 	}
+	replacement := func(replaces string) Value {
+		return foundationMap(b("member_id"), b("c"), b("identity"), b(strings.Repeat("e", 32)), b("endpoint"), b("chunks://c.example:4242/"), b("replaces"), b(replaces))
+	}
 	status := func(role string, voters, incoming, learners Value) Value {
 		return foundationMap(b("state"), b("bootstrapped"), b("writes_fenced"), fence, b("elections_fenced"), Value{Kind: KindBool},
-			b("group_id"), b(strings.Repeat("a", 32)), b("member_id"), b("d"), b("genesis"), b(strings.Repeat("b", 64)),
-			b("roster_digest"), b(strings.Repeat("c", 64)), b("term"), one, b("role"), b(role), b("leader_id"), b("a"),
+			b("group_id"), b(strings.Repeat("a", 32)), b("member_id"), b("d"), b("identity"), b(identity("d")), b("genesis"), b(strings.Repeat("b", 64)),
+			b("configuration_index"), one, b("term"), one, b("role"), b(role), b("leader_id"), b("a"),
 			b("leader_endpoint"), b("chunks://a.example:4242/"), b("voted_for"), b(""), b("last_term"), one, b("last_index"), one,
 			b("applied_index"), one, b("commit_term"), one, b("commit_index"), one,
 			b("voters"), voters, b("incoming_voters"), incoming, b("learners"), learners)
@@ -161,6 +165,11 @@ func TestReplicationGroupMemberSets(t *testing.T) {
 		"learner":              {status("learner", set("a", "b"), set(), set("d")), true},
 		"joint":                {status("follower", set("a", "b"), set("a", "b", "d"), set()), true},
 		"removed":              {status("removed", set("a", "b"), set(), set()), true},
+		"replacement":          {status("learner", set("a", "c"), set(), Value{Kind: KindArray, Items: []Value{replacement(identity("c")), member("d")}}), true},
+		"shared name":          {status("follower", Value{Kind: KindArray, Items: []Value{member("c"), replacement(identity("c")), member("d")}}, set(), set()), true},
+		"bad replaces":         {status("follower", Value{Kind: KindArray, Items: []Value{replacement("c"), member("d")}}, set(), set()), false},
+		"replaces itself":      {status("follower", Value{Kind: KindArray, Items: []Value{replacement(strings.Repeat("e", 32)), member("d")}}, set(), set()), false},
+		"repeated identity":    {status("follower", set("c", "c", "d"), set(), set()), false},
 		"unlisted follower":    {status("follower", set("a", "b"), set(), set()), false},
 		"voting learner":       {status("learner", set("a", "d"), set(), set("d")), false},
 		"unordered":            {status("follower", set("d", "a"), set(), set()), false},
@@ -173,6 +182,9 @@ func TestReplicationGroupMemberSets(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if name == "joint" && (err != nil || len(got.Voters) != 2 || len(got.IncomingVoters) != 3 || got.Commit == nil) {
+			t.Error(got, err)
+		}
+		if name == "replacement" && (err != nil || got.Learners[0].Replaces != identity("c") || got.Learners[0].MemberID != got.Voters[1].MemberID) {
 			t.Error(got, err)
 		}
 	}

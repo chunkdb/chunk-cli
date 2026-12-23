@@ -148,10 +148,12 @@ type DiscoveryError struct{ message string }
 
 func (e *DiscoveryError) Error() string { return e.message }
 
+// PrimaryLocation names the server behind a connection. Identity is that of the
+// group member, which a member ID alone does not give after a replacement.
 type PrimaryLocation struct {
 	URI      chunkuri.Parsed
 	Epoch    string
-	MemberID string
+	Identity string
 	Term     uint64
 	group    chunkclient.GroupIdentity
 }
@@ -165,7 +167,7 @@ func (t Target) DialMember(ctx context.Context, location PrimaryLocation, login 
 	}
 	info := client.Info()
 	if !info.Supports("quorum_failover") || info.Replication == nil || info.Replication.Group == nil ||
-		info.Replication.Group.GroupIdentity != location.group || info.Replication.Group.MemberID != location.MemberID {
+		info.Replication.Group.GroupIdentity != location.group || info.Replication.Group.Identity != location.Identity {
 		_ = client.Close()
 		return nil, errors.New("replication member changed during reconnect")
 	}
@@ -188,7 +190,7 @@ func (t Target) DialRelated(ctx context.Context, location PrimaryLocation, login
 
 func (p PrimaryLocation) Same(other PrimaryLocation) bool {
 	return p.URI.Host == other.URI.Host && p.URI.Port == other.URI.Port && p.Epoch == other.Epoch &&
-		p.MemberID == other.MemberID && p.Term == other.Term
+		p.Identity == other.Identity && p.Term == other.Term
 }
 
 // Open tries each address in list order, retaining the authenticated

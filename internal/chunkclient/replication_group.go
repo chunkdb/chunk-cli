@@ -7,19 +7,25 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
 )
 
-// GroupIdentity is immutable across elections and changes to the voting set.
+// GroupIdentity stays the same through elections and changes of the members.
 type GroupIdentity struct {
-	GroupID, Genesis, RosterDigest string
+	GroupID, Genesis string
 }
 
 // ReplicationGroup describes the local member. Identity fields are available
-// after bootstrap. Role stays empty on a member without election admission.
+// after bootstrap. Identity belongs to one data directory, so a member with a
+// new disk has another one under the same MemberID. Role stays empty on a
+// member without election admission.
 type ReplicationGroup struct {
 	GroupIdentity
-	State, MemberID, Role, LeaderID string
-	LeaderEndpoint                  chunkuri.Endpoint
-	Term                            uint64
-	WritesFenced, ElectionsFenced   bool
+	State, MemberID, Identity string
+	Role, LeaderID            string
+	LeaderEndpoint            chunkuri.Endpoint
+	Term                      uint64
+	// ConfigurationIndex rises with each committed change of the members and
+	// is 1 for the members of the bootstrap.
+	ConfigurationIndex            uint64
+	WritesFenced, ElectionsFenced bool
 }
 
 // Serving reports a leader that admits writes in its term.
@@ -28,9 +34,10 @@ func (g ReplicationGroup) Serving() bool {
 		g.Term != 0 && !g.WritesFenced && !g.ElectionsFenced
 }
 
-// ReplicationVoter identifies a roster member and the user it authenticates as.
-type ReplicationVoter struct {
-	MemberID, Endpoint, PeerUser string
+// ReplicationMember is one entry of the member lists. Replaces is the identity
+// of the voter whose vote this member takes, or empty.
+type ReplicationMember struct {
+	MemberID, Identity, Endpoint, Replaces string
 }
 
 // ReplicationPosition identifies a committed log entry by term and index.
@@ -43,7 +50,7 @@ type ReplicationPosition struct {
 // during a membership change.
 type ReplicationGroupStatus struct {
 	ReplicationGroup
-	Voters, IncomingVoters, Learners []ReplicationVoter
+	Voters, IncomingVoters, Learners []ReplicationMember
 	Commit                           *ReplicationPosition
 	// Mode is membership or synchronous, empty on servers that omit it.
 	Mode string
@@ -52,13 +59,18 @@ type ReplicationGroupStatus struct {
 	DurableIndex, AppliedDurableIndex *uint64
 	// Progress is the leader's view of the other members.
 	Progress []ReplicationProgress
+	// FailuresTolerated is how many more voters can fail before writes stop,
+	// reported by a leader with synchronous writes.
+	FailuresTolerated *uint64
 }
 
-// ReplicationProgress is how far one member confirmed the leader's log.
+// ReplicationProgress is how far one member confirmed and applied the
+// leader's log.
 type ReplicationProgress struct {
-	MemberID      string
-	MatchedIndex  uint64
-	NeedsSnapshot bool
+	MemberID, Identity         string
+	Connected                  bool
+	MatchedIndex, AppliedIndex uint64
+	NeedsSnapshot              bool
 }
 
 const maxGroupMembers = 64
@@ -66,6 +78,11 @@ const maxGroupMembers = 64
 func validMemberID(id string) bool {
 	return len(id) > 0 && len(id) <= 64 && id[0] != '_' && id[0] != '-' &&
 		strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
+}
+
+// validIdentity accepts the 32 hex digits of a group or member, never zero.
+func validIdentity(text string) bool {
+	return ValidEpoch(text) && strings.Trim(text, "0") != ""
 }
 
 func validDigest(text string) bool {
@@ -103,7 +120,7 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 		case "role", "leader_id", "leader_endpoint":
 			election = true
 			fallthrough
-		case "group_id", "member_id", "genesis", "roster_digest", "term", "commit_term", "commit_index":
+		case "group_id", "member_id", "identity", "genesis", "configuration_index", "term", "commit_term", "commit_index":
 			if group.State != "bootstrapped" {
 				return group, fmt.Errorf("%s: unexpected %s before bootstrap", command, field)
 			}
@@ -124,13 +141,15 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 	group.WritesFenced, group.ElectionsFenced = writes.Bool, elections.Bool
 	if group.State == "bootstrapped" {
 		if err := validateReplyFields(command, value, replyField{"group_id", replyEpoch, false}, replyField{"member_id", KindBulk, false},
-			replyField{"genesis", KindBulk, false}, replyField{"roster_digest", KindBulk, false}); err != nil {
+			replyField{"identity", replyEpoch, false}, replyField{"genesis", KindBulk, false}, replyField{"configuration_index", replyUint, false}); err != nil {
 			return group, err
 		}
-		group.GroupID, group.MemberID = text("group_id"), text("member_id")
-		group.Genesis, group.RosterDigest = text("genesis"), text("roster_digest")
-		if strings.Trim(group.GroupID, "0") == "" || !validMemberID(group.MemberID) ||
-			!validDigest(group.Genesis) || strings.Trim(group.Genesis, "0") == "" || !validDigest(group.RosterDigest) {
+		group.GroupID, group.Genesis = text("group_id"), text("genesis")
+		group.MemberID, group.Identity = text("member_id"), text("identity")
+		index, _ := value.Lookup("configuration_index")
+		group.ConfigurationIndex, _ = index.Uint64()
+		if !validIdentity(group.GroupID) || !validMemberID(group.MemberID) || !validIdentity(group.Identity) ||
+			!validDigest(group.Genesis) || strings.Trim(group.Genesis, "0") == "" {
 			return group, fmt.Errorf("%s: invalid member identity or digest", command)
 		}
 	}
@@ -169,22 +188,32 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 	return group, nil
 }
 
-func parseGroupMembers(command, key string, list Value) ([]ReplicationVoter, error) {
+// parseGroupMembers reads a list in ascending member ID order. During a
+// replacement two entries can share a member ID, so only the identity is a key.
+func parseGroupMembers(command, key string, list Value) ([]ReplicationMember, error) {
 	if len(list.Items) > maxGroupMembers {
 		return nil, fmt.Errorf("%s: too many %s", command, key)
 	}
-	members := make([]ReplicationVoter, len(list.Items))
+	members := make([]ReplicationMember, len(list.Items))
 	for i, item := range list.Items {
 		if err := validateReplyFields(command, item, replyField{"member_id", KindBulk, false},
-			replyField{"endpoint", KindBulk, false}, replyField{"peer_user", KindBulk, false}); err != nil {
+			replyField{"identity", replyEpoch, false}, replyField{"endpoint", KindBulk, false}); err != nil {
 			return nil, err
 		}
 		id, _ := item.Lookup("member_id")
+		identity, _ := item.Lookup("identity")
 		endpoint, _ := item.Lookup("endpoint")
-		user, _ := item.Lookup("peer_user")
-		member := ReplicationVoter{string(id.Bulk), string(endpoint.Bulk), string(user.Bulk)}
-		if !validMemberID(member.MemberID) || member.Endpoint == "" || member.PeerUser == "" ||
-			i > 0 && member.MemberID <= members[i-1].MemberID {
+		member := ReplicationMember{MemberID: string(id.Bulk), Identity: string(identity.Bulk), Endpoint: string(endpoint.Bulk)}
+		if replaces, found := item.Lookup("replaces"); found {
+			if err := validateReplyFields(command, item, replyField{"replaces", replyEpoch, false}); err != nil {
+				return nil, err
+			}
+			member.Replaces = string(replaces.Bulk)
+		}
+		ordered := i == 0 || member.MemberID > members[i-1].MemberID ||
+			member.MemberID == members[i-1].MemberID && member.Identity > members[i-1].Identity
+		if !ordered || !validMemberID(member.MemberID) || !validIdentity(member.Identity) || member.Endpoint == "" ||
+			member.Replaces == member.Identity {
 			return nil, fmt.Errorf("%s: invalid member %d in %s", command, i, key)
 		}
 		members[i] = member
@@ -236,10 +265,10 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 	}
 	// A joint configuration can list a voter in both voting sets. A learner
 	// belongs to neither.
-	members := make(map[string]ReplicationVoter)
+	members := make(map[string]ReplicationMember)
 	for _, set := range []struct {
 		key  string
-		list *[]ReplicationVoter
+		list *[]ReplicationMember
 	}{{"voters", &status.Voters}, {"incoming_voters", &status.IncomingVoters}, {"learners", &status.Learners}} {
 		list, found := value.Lookup(set.key)
 		if !found && set.key != "voters" {
@@ -252,14 +281,14 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 			return nil, err
 		}
 		for _, member := range *set.list {
-			if other, seen := members[member.MemberID]; seen && (set.key != "incoming_voters" || other != member) {
+			if other, seen := members[member.Identity]; seen && (set.key != "incoming_voters" || other != member) {
 				return nil, fmt.Errorf("%s: conflicting entries for member %s", command, member.MemberID)
 			}
-			members[member.MemberID] = member
+			members[member.Identity] = member
 		}
 	}
-	// A removed member stays in no set. A fenced one can be either.
-	_, local := members[group.MemberID]
+	// A removed member is in no set. A fenced one can be either.
+	_, local := members[group.Identity]
 	local = local || group.Role == "removed" || group.Role == "fenced"
 	if group.State == "bootstrapped" && (!local || len(status.Voters) == 0) || group.State == "bootstrap_required" && len(members) != 0 {
 		return nil, fmt.Errorf("%s: voters disagree with group state", command)
@@ -279,12 +308,12 @@ func parseSynchronousStatus(command string, value Value, status *ReplicationGrou
 	for _, field := range []struct {
 		name string
 		dst  **uint64
-	}{{"durable_index", &status.DurableIndex}, {"applied_durable_index", &status.AppliedDurableIndex}} {
-		if index, found := value.Lookup(field.name); found {
+	}{{"durable_index", &status.DurableIndex}, {"applied_durable_index", &status.AppliedDurableIndex}, {"failures_tolerated", &status.FailuresTolerated}} {
+		if reported, found := value.Lookup(field.name); found {
 			if err := validateReplyFields(command, value, replyField{field.name, replyUint, false}); err != nil {
 				return err
 			}
-			number, _ := index.Uint64()
+			number, _ := reported.Uint64()
 			*field.dst = &number
 		}
 	}
@@ -297,17 +326,23 @@ func parseSynchronousStatus(command string, value Value, status *ReplicationGrou
 	}
 	for _, item := range progress.Items {
 		if err := validateReplyFields(command, item, replyField{"member_id", KindBulk, false},
-			replyField{"matched_index", replyUint, false}, replyField{"needs_snapshot", KindBool, false}); err != nil {
+			replyField{"identity", replyEpoch, false}, replyField{"connected", KindBool, false}, replyField{"matched_index", replyUint, false},
+			replyField{"applied_index", replyUint, false}, replyField{"needs_snapshot", KindBool, false}); err != nil {
 			return err
 		}
 		id, _ := item.Lookup("member_id")
+		identity, _ := item.Lookup("identity")
+		connected, _ := item.Lookup("connected")
 		matched, _ := item.Lookup("matched_index")
+		applied, _ := item.Lookup("applied_index")
 		snapshot, _ := item.Lookup("needs_snapshot")
-		if !validMemberID(string(id.Bulk)) {
+		entry := ReplicationProgress{MemberID: string(id.Bulk), Identity: string(identity.Bulk), Connected: connected.Bool, NeedsSnapshot: snapshot.Bool}
+		entry.MatchedIndex, _ = matched.Uint64()
+		entry.AppliedIndex, _ = applied.Uint64()
+		if !validMemberID(entry.MemberID) || !validIdentity(entry.Identity) {
 			return fmt.Errorf("%s: invalid member in progress", command)
 		}
-		index, _ := matched.Uint64()
-		status.Progress = append(status.Progress, ReplicationProgress{string(id.Bulk), index, snapshot.Bool})
+		status.Progress = append(status.Progress, entry)
 	}
 	return nil
 }
