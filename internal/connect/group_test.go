@@ -14,10 +14,7 @@ import (
 )
 
 func TestManagedGroupStatus(t *testing.T) {
-	b := testwire.Bulk
-	voter := func(id string) string {
-		return testwire.Map("member_id", b(id), "endpoint", b("chunks://"+id+".example:4242/"), "peer_user", b("peer_"+id))
-	}
+	voter := func(id string) string { return testwire.GroupMember(id) }
 	for _, role := range []string{"leader", "candidate", ""} {
 		t.Run("role="+role, func(t *testing.T) {
 			leader, follower := "", "follower"
@@ -74,7 +71,6 @@ func TestManagedGroupRejectsUnsafeRoutes(t *testing.T) {
 	}{
 		{"foreign", change(testwire.Epoch, testwire.SuccessorEpoch), "mismatch"},
 		{"genesis", change(strings.Repeat("b", 64), strings.Repeat("a", 64)), "mismatch"},
-		{"roster", change(strings.Repeat("c", 64), strings.Repeat("a", 64)), "mismatch"},
 		{"conflicting", hello("b", "leader", "b", 3), "conflicting leaders"},
 		{"duplicate", hello("a", "follower", "", 3), "duplicate"},
 		{"standalone", testwire.PrimaryHello("primary", "#f\r\n"), "missing managed"},
@@ -178,7 +174,7 @@ func TestManagedVersionGuardAndGroupStatus(t *testing.T) {
 	const guarded = testwire.FirstWrite + " IF VERSION 6"
 	hello := testwire.GroupHello
 	status := testwire.Map(append(testwire.GroupFields("a", "leader", "a", 2), "voters",
-		"*1\r\n"+testwire.Map("member_id", testwire.Bulk("a"), "endpoint", testwire.Bulk("chunks://a.example:4242/"), "peer_user", testwire.Bulk("peer_a")))...)
+		"*1\r\n"+testwire.GroupMember("a"))...)
 	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{
 		{hello("a", "leader", "a", 1), {Command: guarded, Reply: "-ERR INVALID_ARGUMENT reason=stale_term refused\r\n"}, {}},
 		{hello("a", "leader", "a", 2), {Command: guarded, Reply: ":7\r\n"}, {Command: "SHOW REPLICATION GROUP", Reply: status}, {}},
@@ -388,4 +384,99 @@ func TestManagedShellPreservesTransactionBoundary(t *testing.T) {
 	}
 	testwire.Wait(t, ad)
 	testwire.Wait(t, bd)
+}
+
+// withField replaces one field of the group in a greeting or status.
+func withField(exchange testwire.Exchange, name, from, to string) testwire.Exchange {
+	exchange.Reply = strings.Replace(exchange.Reply, testwire.Bulk(name)+from, testwire.Bulk(name)+to, 1)
+	return exchange
+}
+
+// asMember gives a greeting or status of a member another identity.
+func asMember(exchange testwire.Exchange, member, identity string) testwire.Exchange {
+	return withField(exchange, "identity", testwire.Bulk(testwire.MemberIdentity(member)), testwire.Bulk(identity))
+}
+
+func TestManagedGroupIgnoresRemovedMember(t *testing.T) {
+	hello := testwire.GroupHello
+	// The removed member voted for itself in later terms before it learned that
+	// it is out. The other members have seen a change that it has not.
+	c, cd := testwire.ServeExchanges(t, [][]testwire.Exchange{{hello("c", "removed", "b", 9), {}}})
+	a, ad := testwire.ServeExchanges(t, [][]testwire.Exchange{{withField(hello("a", "leader", "a", 5), "configuration_index", ":1\r\n", ":8\r\n"), {}}})
+	target, err := connect.NewTarget(connect.Options{URI: testwire.MultiURI(c, a), Managed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, location, err := target.Open(t.Context(), chunkclient.Login{})
+	if err != nil || location.Term != 5 || location.Identity != testwire.MemberIdentity("a") {
+		t.Fatal(location, err)
+	}
+	client.Close()
+	testwire.Wait(t, cd)
+	testwire.Wait(t, ad)
+}
+
+func TestManagedGroupStatusOfReplacement(t *testing.T) {
+	hello := testwire.GroupHello
+	replacement := strings.Repeat("d", 32)
+	entry := strings.Replace(testwire.GroupMember("c", "replaces", testwire.Bulk(testwire.MemberIdentity("c"))),
+		testwire.Bulk("identity")+testwire.Bulk(testwire.MemberIdentity("c")), testwire.Bulk("identity")+testwire.Bulk(replacement), 1)
+	// The member with the later list answers, also when another one comes first.
+	fields := append(testwire.GroupFields("b", "candidate", "", 9), "voters", "*3\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b")+testwire.GroupMember("c"),
+		"incoming_voters", "*0\r\n", "learners", "*1\r\n"+entry)
+	later := func(exchange testwire.Exchange) testwire.Exchange {
+		return withField(exchange, "configuration_index", ":1\r\n", ":7\r\n")
+	}
+	a, ad := testwire.ServeExchanges(t, [][]testwire.Exchange{{hello("a", "follower", "", 9), {}}})
+	b, bd := testwire.ServeExchanges(t, [][]testwire.Exchange{{later(hello("b", "candidate", "", 9)),
+		later(testwire.Exchange{Command: "SHOW REPLICATION GROUP", Reply: testwire.Map(fields...)}), {}}})
+	c, cd := testwire.ServeExchanges(t, [][]testwire.Exchange{{asMember(hello("c", "learner", "", 9), "c", replacement), {}}})
+	var out, stderr bytes.Buffer
+	code := cli.Run([]string{"--uri", testwire.MultiURI(a, b), "--endpoint", testwire.Endpoint(c), "--json", "group"}, nil, &out, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatal(code, stderr.String())
+	}
+	type member struct{ Identity, Role, Replaces string }
+	group := testwire.ReadJSON[struct {
+		Index            int `json:"configuration_index"`
+		Voters, Learners []member
+	}](t, out.String())
+	if group.Index != 7 || len(group.Voters) != 3 || group.Voters[0].Role != "follower" || group.Voters[1].Role != "candidate" ||
+		group.Voters[2].Role != "unknown" || len(group.Learners) != 1 ||
+		group.Learners[0] != (member{replacement, "learner", testwire.MemberIdentity("c")}) {
+		t.Fatal(out.String())
+	}
+	testwire.Wait(t, ad)
+	testwire.Wait(t, bd)
+	testwire.Wait(t, cd)
+}
+
+func TestManagedGroupStatusOfRemovedMember(t *testing.T) {
+	fields := append(testwire.GroupFields("c", "removed", "a", 9), "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b"))
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{testwire.GroupHello("c", "removed", "a", 9),
+		{Command: "SHOW REPLICATION GROUP", Reply: testwire.Map(fields...)}, {}}})
+	var out, stderr bytes.Buffer
+	code := cli.Run([]string{"--uri", uri, "group"}, nil, &out, &stderr)
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "role = removed\n") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	testwire.Wait(t, done)
+}
+
+func TestManagedCancelRefusesReplacedMember(t *testing.T) {
+	hello := testwire.GroupHello("a", "leader", "a", 1)
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{hello, {}}, {asMember(hello, "a", strings.Repeat("d", 32)), {}}})
+	target, err := connect.NewTarget(connect.Options{URI: uri, Managed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, location, err := target.Open(t.Context(), chunkclient.Login{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	if _, err := target.DialMember(t.Context(), location, chunkclient.Login{}); err == nil || !strings.Contains(err.Error(), "member changed") {
+		t.Fatal(err)
+	}
+	testwire.Wait(t, done)
 }
