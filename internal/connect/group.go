@@ -182,7 +182,10 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 				changed = cmp.Or(changed, err)
 			}
 		}
-		if earlier, found := t.group.refused[address]; found && i < len(t.endpoints) && time.Since(earlier.at) < refusalMemory {
+		// The hint is of the present term. A member that leads since a later
+		// term than the one of its refusal has joined the group meanwhile.
+		promoted := i == len(t.endpoints) && hint.Role != "removed" && hint.Term > t.group.refused[address].term
+		if earlier, found := t.group.refused[address]; found && !promoted && time.Since(earlier.at) < refusalMemory {
 			refuse(earlier.err)
 			continue
 		}

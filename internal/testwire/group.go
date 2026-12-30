@@ -2,6 +2,7 @@ package testwire
 
 import (
 	"bufio"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,8 @@ type Group struct {
 	// Greet can replace the greeting of a member. An empty one closes the
 	// connection.
 	Greet func(member string) (reply string, replaced bool)
+	// TLS lets the members serve chunks:// instead of chunk://.
+	TLS *tls.Config
 	// Answer replies to a statement. The connection closes after end.
 	Answer func(member, line string) (reply string, end bool)
 
@@ -40,6 +43,9 @@ func ServeGroup(t *testing.T, group *Group) *Group {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if group.TLS != nil {
+			listener = tls.NewListener(listener, group.TLS)
 		}
 		t.Cleanup(func() { listener.Close() })
 		group.uris[member] = "chunk://" + listener.Addr().String() + "/"

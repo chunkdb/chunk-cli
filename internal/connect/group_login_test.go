@@ -1,8 +1,11 @@
 package connect_test
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"maps"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -29,10 +32,10 @@ type logins struct {
 	asked map[string]int
 }
 
-func serveLogins(t *testing.T, reply map[string]string) *logins {
+func serveLogins(t *testing.T, reply map[string]string, config ...*tls.Config) *logins {
 	t.Helper()
 	l := &logins{reply: reply, asked: map[string]int{}}
-	l.Group = &testwire.Group{Answer: func(string, string) (string, bool) { return "+PONG\r\n", false },
+	l.Group = &testwire.Group{TLS: append(config, nil)[0], Answer: func(string, string) (string, bool) { return "+PONG\r\n", false },
 		Greet: func(member string) (string, bool) {
 			l.mu.Lock()
 			defer l.mu.Unlock()
@@ -221,6 +224,35 @@ func TestManagedLoginAtAPromotedMember(t *testing.T) {
 			t.Fatal(asked)
 		}
 	}
+}
+
+// The leader is no seed. Another member names it, and it refuses the login. Its
+// refusal is remembered like that of a seed, until it leads a later term.
+func TestManagedLoginAtAHintedLeader(t *testing.T) {
+	certified := httptest.NewTLSServer(nil) // It only lends its certificate.
+	defer certified.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(certified.Certificate())
+	group := serveLogins(t, map[string]string{"b": withoutUsers}, &tls.Config{Certificates: certified.TLS.Certificates})
+	group.Lead("b")
+	uri := strings.Replace(group.MemberURI("a"), "chunk://", "chunks://", 1)
+	target, err := connect.NewTarget(connect.Options{URI: uri, Managed: true, TLSRootCAs: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unavailable *connect.DiscoveryError
+	if err := open(t, target, 0); !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "this server has no users of the group yet") {
+		t.Fatal(err)
+	}
+	if asked := group.change(nil); asked["b"] != 1 || asked["a"] < 2 {
+		t.Fatal(asked)
+	}
+	group.Lead("b")
+	client, location, err := target.Open(t.Context(), chunkclient.Login{})
+	if err != nil || location.Identity != testwire.MemberIdentity("b") {
+		t.Fatal(location, err)
+	}
+	client.Close()
 }
 
 func TestManagedLoginBannedByAll(t *testing.T) {
