@@ -16,7 +16,11 @@ chunk-cli [options] backup --stream <file>
 chunk-cli [options] migrate <file>
 chunk-cli [options] migrations
 chunk-cli [options] hello
-chunk-cli [options] group
+chunk-cli [options] group [show]
+chunk-cli [options] group add <member> [--at-configuration <index>]
+chunk-cli [options] group remove <member> [--at-configuration <index>]
+chunk-cli [options] group replace <member> [--with <member>] [--at-configuration <index>]
+chunk-cli [options] group transfer [--to <member>]
 chunk-cli version
 chunk-cli help
 ```
@@ -46,7 +50,7 @@ chunk-cli help
 | `--in <file>` or `--in <n>=<file>` | Supply binary parameter `$1`, or `$n`; repeat for several, numbered from `$1` without a gap, up to `$65535`; a file name that starts with digits and `=` needs `./` in front |
 | `--in-null <n>` | Supply NULL as parameter `$n`; can be mixed with numbered files |
 | `--id <id>` | Request ID of SET BLOCK, DELETE BLOCK, SET CHUNK, a transaction or SHOW COMMIT, 1 to 64 bytes. The CLI adds the `ID $n` clause. See [Request IDs](TRANSACTIONS.md#request-ids). |
-| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. With `--managed`, also search this long for a leader before the request is sent. Off by default. |
+| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. With `--managed`, also search this long for a leader before the request is sent. For a [group command](CONNECTION.md#change-a-group) without an ID. Off by default. |
 | `--after-position <position>` | Run a read or a transaction file once the server has everything up to this [position](CONNECTION.md#read-after-a-write) |
 | `--after-latest` | Run it on the leader after every write acknowledged so far |
 | `--within <duration>` | The longest wait for either, from `0s` to `1m`; default `1s` |
@@ -462,7 +466,7 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | CREATE INDEX, DROP INDEX | Statement. See [Find blocks by value](#find-blocks-by-value). |
 | PROMOTE TABLE | Statement on a single follower address. See [Promote a follower](CONNECTION.md#promote-a-follower). |
 | SHOW REPLICATION GROUP | Statement at [one address](CONNECTION.md#one-members-view). Use `group` to include roles observed across seeds. |
-| ALTER REPLICATION GROUP ADD MEMBER, ALTER REPLICATION GROUP REMOVE MEMBER | Statement with `--managed` on servers that support membership changes. |
+| ALTER REPLICATION GROUP ADD MEMBER, REMOVE MEMBER, REPLACE MEMBER and TRANSFER LEADERSHIP | [`group add`, `group remove`, `group replace` and `group transfer`](CONNECTION.md#change-a-group), or the statement with `--managed`. |
 | CHECK TABLE | Statement. See [Check for damaged chunks](BACKUP.md#check-for-damaged-chunks). |
 | MIGRATE, SHOW MIGRATIONS | `migrate <file>` and `migrations`, or the statement |
 | BEGIN [READ ONLY, or TAG $n and ID $n], COMMIT, ROLLBACK | Shell lines. Use `--in <file> BEGIN TAG $1` to tag a transaction and `--id <id> BEGIN` to give it an ID. `transaction <file>` runs BEGIN and COMMIT on one connection. See [Transactions](TRANSACTIONS.md). |

@@ -82,6 +82,9 @@ type Request struct {
 	Statement   string
 	Parameters  [][]byte
 	ReplyLimits *ReplyLimits
+	// MinTimeout raises the timeout of the connection for a statement that the
+	// server can work on for longer.
+	MinTimeout time.Duration
 }
 
 // Reply is the outcome of one pipelined request: a value, or the server's
@@ -528,7 +531,11 @@ func transportFailure(err error) bool {
 // exchange reports whether writing began: from then on the requests may
 // have reached the server, partly or fully.
 func (c *Client) exchange(requests []Request) ([]Reply, bool, error) {
-	deadline := time.Now().Add(c.timeout)
+	timeout := c.timeout
+	for _, request := range requests {
+		timeout = max(timeout, request.MinTimeout)
+	}
+	deadline := time.Now().Add(timeout)
 	if err := c.conn.SetDeadline(deadline); err != nil {
 		return nil, false, fmt.Errorf("set deadline: %w", err)
 	}

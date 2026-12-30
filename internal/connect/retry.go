@@ -43,6 +43,19 @@ func retryAfter(server *chunkclient.ServerError) (time.Duration, bool) {
 	return time.Duration(ms) * time.Millisecond, true
 }
 
+// SlotRetryPause waits between two attempts to attach a slot of a managed
+// group: the backoff of the attempt, or longer if the server asks for it.
+func SlotRetryPause(ctx context.Context, attempt int, last error) error {
+	delay := 25 * time.Millisecond << min(attempt, 4)
+	var server *chunkclient.ServerError
+	if errors.As(last, &server) {
+		if named, ok := retryAfter(server); ok {
+			delay = max(delay, named)
+		}
+	}
+	return pause(ctx, delay)
+}
+
 func pause(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

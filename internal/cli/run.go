@@ -57,7 +57,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if opts.Statement.ID != "" {
 				return fail(errors.New("in the shell, put --id <id> before the statement; an ID belongs to one request"))
 			}
-		case "watch", "migrate", "migrations", "hello", "group", "backup":
+		case "group":
+			if opts.Statement.ID != "" {
+				return fail(errors.New("group takes no --id"))
+			}
+		case "watch", "migrate", "migrations", "hello", "backup":
 			return fail(fmt.Errorf("%s takes no --id or --retry-id", command))
 		}
 	}
@@ -132,13 +136,28 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	group := strings.EqualFold(query, "group") || opts.Managed && strings.EqualFold(strings.Join(strings.Fields(query), " "), "SHOW REPLICATION GROUP")
-	if group {
+	inspect := opts.Managed && strings.EqualFold(strings.Join(strings.Fields(query), " "), "SHOW REPLICATION GROUP")
+	if inspect || strings.EqualFold(rest[0], "group") {
+		var args []string
+		if !inspect {
+			args = rest[1:]
+		}
+		command, err := parseGroupCommand(args, opts.Statement.JSON)
+		opts.Statement.JSON = command.json
+		if err != nil {
+			return fail(err)
+		}
 		if opts.Statement.HasIn() || opts.Statement.Out != "" || opts.Statement.Blocks || opts.Statement.NewPasswordFile != "" ||
 			opts.Statement.After.Asked() || opts.Statement.Position {
-			return fail(errors.New("group takes connection options and --json"))
+			return fail(errors.New("group takes connection options, --json and --retry-id"))
 		}
-		opts.Managed = true
+		if command.action == "" && opts.Statement.RetryID > 0 {
+			return fail(errors.New("--retry-id applies to a group command that changes the group"))
+		}
+		if err := runGroup(opts, command, output.Console{In: stdin, Out: stderr}, stdout); err != nil {
+			return fail(err)
+		}
+		return 0
 	}
 	if len(rest) > 1 && strings.EqualFold(rest[0], "backup") && rest[1] == "--stream" {
 		if len(rest) != 3 || rest[2] == "" || opts.Statement.Out != "" {
@@ -159,18 +178,6 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	login, err := connect.Login(opts.Options, target.FirstEndpoint(), term)
 	if err != nil {
 		return fail(err)
-	}
-	if group {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		reply, err := target.InspectGroup(ctx, login)
-		if err == nil {
-			err = output.PrintReply(stdout, reply, opts.Statement.JSON)
-		}
-		if err != nil {
-			return fail(err)
-		}
-		return 0
 	}
 	search := opts.Statement.RetryID
 	if shell {

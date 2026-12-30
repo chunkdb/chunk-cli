@@ -48,6 +48,20 @@ func (s *Session) Request(send func(*chunkclient.Client) error) error {
 	return send(s.Client)
 }
 
+// RequestHere is Request for a transfer of the leadership that names no
+// member. After a refusal it can go again to the same member, but never to the
+// next leader, which would lose the leadership for no reason.
+func (s *Session) RequestHere(send func(*chunkclient.Client) error) error {
+	first := s.Location.Identity
+	var refusal error
+	return s.Request(func(client *chunkclient.Client) error {
+		if s.Location.Identity == first {
+			refusal = send(client)
+		}
+		return refusal
+	})
+}
+
 // Reconnect replaces the connection without resending a statement.
 func (s *Session) Reconnect() error {
 	_ = s.Close()

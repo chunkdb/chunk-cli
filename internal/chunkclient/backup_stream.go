@@ -249,7 +249,8 @@ func validBackupPath(name string, tables map[string]bool) bool {
 	parts := strings.Split(name, "/")
 	if len(parts) == 1 {
 		switch name {
-		case "chunkdb.manifest", "chunkdb.users", "chunkdb.migrations", "chunkdb.groups.owner":
+		case "chunkdb.manifest", "chunkdb.users", "chunkdb.migrations", "chunkdb.groups.owner",
+			"chunkdb.requests", "chunkdb.transactions", "chunkdb.transactions.owner":
 			return true
 		}
 		return false

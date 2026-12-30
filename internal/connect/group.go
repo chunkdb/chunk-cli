@@ -1,9 +1,12 @@
 package connect
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
@@ -21,9 +24,6 @@ type groupRoute struct {
 }
 
 func (r *groupRoute) observe(g *chunkclient.ReplicationGroup) error {
-	if g.State != "bootstrapped" {
-		return errors.New("managed replication group requires bootstrap")
-	}
 	if r.identity.GroupID == "" {
 		r.identity = g.GroupIdentity
 	} else if r.identity != g.GroupIdentity {
@@ -80,9 +80,14 @@ func IsLeaderRefusal(err error) bool {
 func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed map[string]chunkclient.ReplicationGroup) (*chunkclient.Client, PrimaryLocation, error) {
 	var selected *chunkclient.Client
 	var location PrimaryLocation
+	// waiting is a server without a group, which inspection shows if no seed
+	// is a member.
+	var waiting *chunkclient.Client
 	defer func() {
-		if selected != nil {
-			_ = selected.Close()
+		for _, client := range []*chunkclient.Client{selected, waiting} {
+			if client != nil {
+				_ = client.Close()
+			}
 		}
 	}()
 	var hint, shown *chunkclient.ReplicationGroup
@@ -123,6 +128,17 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			return nil, PrimaryLocation{}, fmt.Errorf("%s: missing managed replication HELLO", endpoint.Address())
 		}
 		g := info.Replication.Group
+		if g.State != "bootstrapped" {
+			// It must not hide the members behind the other seeds.
+			failures = append(failures, fmt.Sprintf("%s: in no group yet, state=%s reason=%s", endpoint.Address(), g.State, g.Reason))
+			if observed != nil && waiting == nil {
+				waiting = client
+				location = PrimaryLocation{URI: endpoint}
+			} else {
+				_ = client.Close()
+			}
+			continue
+		}
 		if seen[g.Identity] || i == len(t.endpoints) && g.MemberID != hint.LeaderID {
 			_ = client.Close()
 			return nil, PrimaryLocation{}, fmt.Errorf("%s: duplicate or unexpected replication member %s", endpoint.Address(), g.MemberID)
@@ -133,7 +149,9 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 		}
 		seen[g.Identity] = true
 		removed := g.Role == "removed"
-		current := !removed && g.Term == t.group.term
+		// A joining member has no log of the group yet, but it knows the leader.
+		outside := removed || g.Role == "joining"
+		current := !outside && g.Term == t.group.term
 		if !removed {
 			named[g.MemberID] = true
 			if hint != nil && hint.Role == "removed" {
@@ -141,7 +159,7 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			}
 		}
 		// A removed member can still know the leader when every seed is gone.
-		if g.LeaderID != "" && (current || removed && len(named) == 0) {
+		if g.LeaderID != "" && (current || removed && len(named) == 0 || g.Role == "joining" && hint == nil) {
 			hint = g
 		}
 		if observed != nil {
@@ -152,7 +170,7 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			failures = append(failures, fmt.Sprintf("%s: member %s role=%s term=%d writes_fenced=%t",
 				endpoint.Address(), g.MemberID, g.Role, g.Term, g.WritesFenced))
 		}
-		inspect := observed != nil && (current && newerMembers(shown, g) || removed && shown == nil)
+		inspect := observed != nil && (current && newerMembers(shown, g) || outside && shown == nil)
 		if !serving && !inspect {
 			_ = client.Close()
 			continue
@@ -162,6 +180,11 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 		}
 		selected, shown = client, g
 		location = PrimaryLocation{URI: endpoint, Identity: g.Identity, Term: g.Term, group: g.GroupIdentity}
+	}
+	if selected == nil && waiting != nil {
+		client := waiting
+		waiting = nil
+		return client, location, nil
 	}
 	if selected == nil || location.Term < t.group.term {
 		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("no serving replication leader in term %d (%s)", t.group.term, strings.Join(failures, "; "))}
@@ -178,7 +201,7 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 // chosen so far. A higher configuration index is always the later list. Among
 // equal ones the leader also knows the progress of the others.
 func newerMembers(shown, g *chunkclient.ReplicationGroup) bool {
-	return shown == nil || shown.Role == "removed" || shown.Term < g.Term || shown.ConfigurationIndex < g.ConfigurationIndex ||
+	return shown == nil || shown.Role == "removed" || shown.Role == "joining" || shown.Term < g.Term || shown.ConfigurationIndex < g.ConfigurationIndex ||
 		shown.ConfigurationIndex == g.ConfigurationIndex && g.Role == "leader"
 }
 
@@ -198,6 +221,12 @@ func (t Target) hintedEndpoint(hint *chunkclient.ReplicationGroup, seen, named m
 		}
 	}
 	return endpoint, true
+}
+
+func compareText(a, b chunkclient.Value, field string) int {
+	left, _ := a.Lookup(field)
+	right, _ := b.Lookup(field)
+	return bytes.Compare(left.Bulk, right.Bulk)
 }
 
 // InspectGroup adds only observed roles from the reported term. A member
@@ -225,11 +254,20 @@ func (t Target) InspectGroup(ctx context.Context, login chunkclient.Login) (chun
 	if err != nil {
 		return chunkclient.Value{}, err
 	}
+	if location.Identity == "" {
+		return reply, nil // It was in no group at login, and says what it waits for.
+	}
 	if group.GroupIdentity != t.group.identity || group.Identity != location.Identity || group.Term < location.Term {
 		return chunkclient.Value{}, errors.New("SHOW REPLICATION GROUP disagrees with HELLO")
 	}
 	observed[group.Identity] = group.ReplicationGroup
-	for _, key := range []string{"voters", "incoming_voters", "learners"} {
+	if joining, found := reply.Lookup("joining"); found {
+		// The server lists them in the order of their identities.
+		slices.SortFunc(joining.Items, func(a, b chunkclient.Value) int {
+			return cmp.Or(compareText(a, b, "member_id"), compareText(a, b, "identity"))
+		})
+	}
+	for _, key := range []string{"voters", "incoming_voters", "learners", "joining"} {
 		list, _ := reply.Lookup(key)
 		for i, item := range list.Items {
 			if _, found := item.Lookup("role"); found {

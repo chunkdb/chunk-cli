@@ -28,6 +28,10 @@ func validateStatementReply(statement string, words []string, info read.Info, re
 		}
 		return chunkclient.ValidateRevision(verb, reply, false)
 	}
+	if transfers, _ := cql.TransfersLeadership(statement); transfers {
+		_, err := chunkclient.ParseLeadershipTransfer(reply)
+		return err
+	}
 	switch strings.ToUpper(verb) {
 	case "PING":
 		return chunkclient.ValidatePing(reply)

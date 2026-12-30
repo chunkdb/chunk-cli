@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/backup"
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
@@ -16,6 +17,10 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/read"
 	"github.com/chunkdb/chunk-cli/v2/internal/write"
 )
+
+// TransferTimeout covers the handover of a server with the default limits. New
+// writes wait for at most two seconds of it for each member that is tried.
+const TransferTimeout = 15 * time.Second
 
 // Execute sends one statement and prints its reply. A nil transaction denotes a one-shot statement.
 func Execute(client *chunkclient.Client, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) error {
@@ -176,6 +181,8 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 		err = send(client)
 	} else if opts.RetryID > 0 && idParameter != 0 {
 		err = session.RequestByID(opts.RetryID, send)
+	} else if transfers, named := cql.TransfersLeadership(statement); transfers && !named {
+		err = session.RequestHere(send)
 	} else {
 		err = session.Request(send)
 	}
@@ -244,7 +251,11 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 }
 
 func limitedStatement(client *chunkclient.Client, after, statement string, limits *chunkclient.ReplyLimits, parameters [][]byte) (chunkclient.Value, error) {
-	replies, err := client.Pipeline([]chunkclient.Request{{After: after, Statement: statement, Parameters: parameters, ReplyLimits: limits}})
+	request := chunkclient.Request{After: after, Statement: statement, Parameters: parameters, ReplyLimits: limits}
+	if transfers, _ := cql.TransfersLeadership(statement); transfers {
+		request.MinTimeout = TransferTimeout
+	}
+	replies, err := client.Pipeline([]chunkclient.Request{request})
 	if err != nil {
 		return chunkclient.Value{}, err
 	}

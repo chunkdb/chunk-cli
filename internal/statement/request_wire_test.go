@@ -454,9 +454,9 @@ func TestSplitRestoreWire(t *testing.T) {
 	checkBadAdminReply(t, statement, testwire.Map(append(fields, "split_transactions", ":3\r\n")...), "invalid split_transactions")
 }
 
-func TestSynchronousGroupStatusWire(t *testing.T) {
+func TestGroupLeaderStatusWire(t *testing.T) {
 	fields := testwire.GroupFields("a", "leader", "a", 3)
-	fields = append(fields, "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b"), "mode", testwire.Bulk("synchronous"),
+	fields = append(fields, "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b"),
 		"failures_tolerated", ":1\r\n", "durable_index", ":12\r\n", "applied_durable_index", ":11\r\n")
 	progress := func(index string) string {
 		return "*1\r\n" + testwire.Map("member_id", testwire.Bulk("b"), "identity", testwire.Bulk(testwire.MemberIdentity("b")), "connected", "#t\r\n",
@@ -464,7 +464,7 @@ func TestSynchronousGroupStatusWire(t *testing.T) {
 	}
 	const statement = "SHOW REPLICATION GROUP"
 	good := testwire.Map(append(fields, "progress", progress(":10\r\n"))...)
-	checkAdminReply(t, statement, good, "mode = synchronous\nfailures_tolerated = 1\ndurable_index = 12\napplied_durable_index = 11\nprogress:\n  1) member_id = b, identity = "+testwire.MemberIdentity("b")+", connected = true, matched_index = 10, applied_index = 9, needs_snapshot = false",
+	checkAdminReply(t, statement, good, "failures_tolerated = 1\ndurable_index = 12\napplied_durable_index = 11\nprogress:\n  1) member_id = b, identity = "+testwire.MemberIdentity("b")+", connected = true, matched_index = 10, applied_index = 9, needs_snapshot = false",
 		`"progress":[{"member_id":"b","identity":"`+testwire.MemberIdentity("b")+`","connected":true,"matched_index":10,"applied_index":9,"needs_snapshot":false}]`)
 	checkBadAdminReply(t, statement, testwire.Map(append(fields, "progress", progress("_\r\n"))...), "matched_index")
 	fields[len(fields)-5] = "_\r\n"

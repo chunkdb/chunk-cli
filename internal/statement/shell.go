@@ -137,7 +137,8 @@ Feeds
   Use watch --catalog [--after <epoch:revision>] for WATCH CATALOG.
   A slot watch sends ACK as it prints events. Ctrl-C sends UNWATCH.
 Server
-  ALTER REPLICATION GROUP ADD MEMBER | REMOVE MEMBER needs --managed.
+  ALTER REPLICATION GROUP ADD MEMBER | REMOVE MEMBER | REPLACE MEMBER | TRANSFER
+  LEADERSHIP needs --managed. The group command has the same changes as options.
   PING, FLUSH WAL, SHOW METRICS, BACKUP TO [SKIP DAMAGED], --out <file> BACKUP STREAM,
   RESTORE TABLE [ALLOW SPLIT], RELOAD TLS,
   SHOW CONNECTIONS, CANCEL, KILL CONNECTION
