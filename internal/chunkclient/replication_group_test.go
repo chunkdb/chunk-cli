@@ -165,6 +165,36 @@ func TestReplicationGroupWantsVote(t *testing.T) {
 	}
 }
 
+func TestReplicationCopy(t *testing.T) {
+	b := foundationBulk
+	number := func(text string) Value { return Value{Kind: KindInteger, Text: text} }
+	null := Value{Kind: KindNull}
+	fields := func(state string, total Value) Value {
+		return foundationMap(b("state"), b(state), b("bytes"), number("734003200"), b("total_bytes"), total, b("files"), number("812"), b("total_files"), null,
+			b("failed_tries"), number("1"), b("idle_ms"), number("140"), b("later"), foundationMap())
+	}
+	total := uint64(2147483648)
+	for name, test := range map[string]struct {
+		value Value
+		want  *ReplicationCopy
+	}{
+		"earlier server": {foundationMap(), nil},
+		"no copy":        {foundationMap(b("copy"), null), nil},
+		"running": {foundationMap(b("copy"), fields("copying", number("2147483648"))),
+			&ReplicationCopy{State: "copying", Bytes: 734003200, TotalBytes: &total, Files: 812, FailedTries: 1, IdleMs: 140}},
+		"later state": {foundationMap(b("copy"), fields("later_state", null)), &ReplicationCopy{State: "later_state", Bytes: 734003200, Files: 812, FailedTries: 1, IdleMs: 140}},
+	} {
+		if got, err := parseCopy("SHOW", test.value); err != nil || !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+	}
+	for name, bad := range map[string]Value{"text": b("copying"), "no fields": foundationMap(), "total as text": fields("copying", b("1"))} {
+		if _, err := parseCopy("SHOW", foundationMap(b("copy"), bad)); err == nil {
+			t.Error("accepted", name)
+		}
+	}
+}
+
 func TestReplicationGroupReport(t *testing.T) {
 	b := foundationBulk
 	number := func(text string) Value { return Value{Kind: KindInteger, Text: text} }

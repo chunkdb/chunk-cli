@@ -28,6 +28,7 @@ Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what
 
 - Change a replication group with `group add`, `group remove`, `group replace` and `group transfer`, in text or `--json`. `--at-configuration` makes a change only for the members that you have read. Each refusal says what to do. `--retry-id` bounds the search for a leader and repeats a command after an unknown outcome if that does nothing twice. The identities of the members then tell whether the first try came through. Part of chunkdb/chunkdb#485.
 - `group` prints each change of the members that is not complete as one line, the versions and peer secret digests of a member, and whether a learner wants a vote. `--json` has all fields. Kinds, states and fields of later servers print as they are. Part of chunkdb/chunkdb#489.
+- `group` prints one line for each member that copies the directory of the leader: the state, the bytes and files that are here and in all, the time without movement and the failed tries. `--json` has all fields in `copy`. Part of chunkdb/chunkdb#489.
 - Let `watch --managed --slot` follow the leader. It goes on from the saved position after a failover, a transfer or a lost connection, prints `resumed` because changes can come again, and sends an ACK again that was on its way. Slot members join again on the next leader. Part of chunkdb/chunkdb#483.
 
 ### Fixed

@@ -82,8 +82,23 @@ type ReplicationGroupStatus struct {
 	// LogEntryVersion and LogFeatures what its log and directory need. They are
 	// nil on an earlier server.
 	EntryVersion, KnownFeatures, LogEntryVersion, LogFeatures *uint64
+	// Copy is nil if the member takes no copy of the leader's directory, and on
+	// an earlier server.
+	Copy *ReplicationCopy
 	// PeerSecretDigests is nil without ADMIN on * and on an earlier server.
 	PeerSecretDigests []string
+}
+
+// ReplicationCopy is how far a member is with its copy of the leader's
+// directory. State is waiting, preparing, copying or installing. Later servers
+// can report others. The totals are nil until the leader has told them.
+type ReplicationCopy struct {
+	State                  string
+	Bytes, Files           uint64
+	TotalBytes, TotalFiles *uint64
+	// FailedTries counts since the member needs the copy, and IdleMs since the
+	// copy last got further.
+	FailedTries, IdleMs uint64
 }
 
 // ReplicationChange is a change of the members that is not complete. Kind is
@@ -141,6 +156,9 @@ type ReplicationProgress struct {
 	// EntryVersion and KnownFeatures are nil if the member has not told this
 	// leader, and on an earlier server.
 	EntryVersion, KnownFeatures *uint64
+	// Copy is nil if the member takes none or has not told this leader, and on
+	// an earlier server.
+	Copy *ReplicationCopy
 }
 
 const maxGroupMembers = 64
@@ -418,6 +436,10 @@ func parseLeaderView(command string, value Value, status *ReplicationGroupStatus
 			return err
 		}
 	}
+	var err error
+	if status.Copy, err = parseCopy(command, value); err != nil {
+		return err
+	}
 	if err := parsePendingChanges(command, value, status); err != nil {
 		return err
 	}
@@ -465,6 +487,9 @@ func parseLeaderView(command string, value Value, status *ReplicationGroupStatus
 		if entry.KnownFeatures, err = optionalUint(command, item, "known_features"); err != nil {
 			return err
 		}
+		if entry.Copy, err = parseCopy(command, item); err != nil {
+			return err
+		}
 		status.Progress = append(status.Progress, entry)
 	}
 	return nil
@@ -484,6 +509,39 @@ func optionalUint(command string, value Value, name string) (*uint64, error) {
 	}
 	number, err := field.Uint64()
 	return &number, err
+}
+
+// parseCopy returns nil for a field that is missing or NULL.
+func parseCopy(command string, value Value) (*ReplicationCopy, error) {
+	field, found := value.Lookup("copy")
+	if !found {
+		return nil, nil
+	}
+	if err := validateReplyFields(command, value, replyField{"copy", KindMap, true}); err != nil {
+		return nil, err
+	}
+	if field.Kind == KindNull {
+		return nil, nil
+	}
+	if err := validateReplyFields(command, field, replyField{"state", KindBulk, false}, replyField{"bytes", replyUint, false}, replyField{"files", replyUint, false},
+		replyField{"failed_tries", replyUint, false}, replyField{"idle_ms", replyUint, false}); err != nil {
+		return nil, err
+	}
+	state, _ := field.Lookup("state")
+	number := func(name string) uint64 {
+		reported, _ := field.Lookup(name)
+		n, _ := reported.Uint64()
+		return n
+	}
+	c := &ReplicationCopy{State: string(state.Bulk), Bytes: number("bytes"), Files: number("files"), FailedTries: number("failed_tries"), IdleMs: number("idle_ms")}
+	var err error
+	if c.TotalBytes, err = optionalUint(command, field, "total_bytes"); err != nil {
+		return nil, err
+	}
+	if c.TotalFiles, err = optionalUint(command, field, "total_files"); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 func parsePendingChanges(command string, value Value, status *ReplicationGroupStatus) error {

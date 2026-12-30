@@ -331,6 +331,47 @@ func explainGroupError(err error) error {
 	return fmt.Errorf("%w; %s", err, advice)
 }
 
+// describeCopies gives each running copy of a member one line of the text
+// output. The fields of the server stay in the output of --json alone.
+func describeCopies(reply chunkclient.Value) chunkclient.Value {
+	group, err := chunkclient.ParseReplicationGroup(reply)
+	progress, _ := reply.Lookup("progress")
+	if err != nil || len(progress.Items) != len(group.Progress) {
+		return reply
+	}
+	bulk := func(text string) chunkclient.Value {
+		return chunkclient.Value{Kind: chunkclient.KindBulk, Bulk: []byte(text)}
+	}
+	var lines []chunkclient.Value
+	describe := func(member, identity string, c *chunkclient.ReplicationCopy) {
+		if c == nil {
+			return
+		}
+		amount := func(have uint64, total *uint64, unit string) string {
+			if total == nil {
+				return fmt.Sprintf("%d %s", have, unit)
+			}
+			return fmt.Sprintf("%d of %d %s", have, *total, unit)
+		}
+		text := fmt.Sprintf("%s (%s), %s, %s, %s, no movement for %d ms, %d failed tries", member, identity, c.State,
+			amount(c.Bytes, c.TotalBytes, "bytes"), amount(c.Files, c.TotalFiles, "files"), c.IdleMs, c.FailedTries)
+		lines = append(lines, chunkclient.Value{Kind: chunkclient.KindMap, Map: []chunkclient.MapEntry{{Key: bulk("copy"), Value: bulk(text)}}})
+	}
+	without := func(entries []chunkclient.MapEntry) []chunkclient.MapEntry {
+		return slices.DeleteFunc(slices.Clone(entries), func(entry chunkclient.MapEntry) bool { return string(entry.Key.Bulk) == "copy" })
+	}
+	describe(group.MemberID, group.Identity, group.Copy)
+	for i, member := range group.Progress {
+		describe(member.MemberID, member.Identity, member.Copy)
+		progress.Items[i].Map = without(progress.Items[i].Map)
+	}
+	reply.Map = without(reply.Map)
+	if len(lines) != 0 {
+		reply.Map = append(reply.Map, chunkclient.MapEntry{Key: bulk("copies"), Value: chunkclient.Value{Kind: chunkclient.KindArray, Items: lines}})
+	}
+	return reply
+}
+
 // describeChanges puts each pending change of the members into words for the
 // text output, one line each. A kind that this program does not know keeps its
 // fields.
@@ -379,6 +420,7 @@ func runGroup(opts globalOptions, command groupCommand, term output.Console, std
 		}
 		if !command.json {
 			describeChanges(reply)
+			reply = describeCopies(reply)
 		}
 		return output.PrintReply(stdout, reply, command.json)
 	}

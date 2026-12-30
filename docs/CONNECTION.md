@@ -100,6 +100,14 @@ pending_changes:
 ```
 
 Stop no member while a change has another state than `waiting`. The line ends with the `configuration_index` before the change. With `--json` a change has the fields `kind`, `state`, `member_id`, `identity`, `successor_id`, `successor_identity` and `from_configuration`. An earlier server and a member that does not lead do not report `pending_changes`.
+A member that takes a copy of the leader's directory has one line in `copies`, from the leader or from the member that `group` prints:
+
+```text
+copies:
+  1) copy = c (4e1f7a90b2c34d5e8f60718293a4b5c6), copying, 734003200 of 2147483648 bytes, 812 of 2400 files, no movement for 140 ms, 0 failed tries
+```
+
+Without a copy the section is missing. With `--json` the member and each entry of `progress` have `copy` as the server sends it: `state`, `bytes`, `total_bytes`, `files`, `total_files`, `failed_tries` and `idle_ms`. It is null if the member takes no copy or, in `progress`, has not told the leader, and missing on an earlier server. [Meaning of the numbers](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md#progress-of-a-copy)
 A seed that still waits for its group does not hide the others. If no seed is a member, `group` prints that server with its `reason` and `detail`.
 
 `--managed` routes statements and watches to a member that reports itself as the leader with `writes_fenced` false in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
