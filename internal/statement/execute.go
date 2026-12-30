@@ -32,7 +32,12 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	}
 	inTxn := txn != nil && txn.open
 	if txn != nil {
-		defer func() { err = txn.ended(session.Client, statement, err) }()
+		defer func() {
+			// COPY and MOVE can also conflict outside a transaction.
+			if inTxn || ControlOf(statement) != NoControl {
+				err = txn.ended(session.Client, statement, err)
+			}
+		}()
 		if control := ControlOf(statement); control != NoControl {
 			return txn.control(client, control, statement, opts, stdout)
 		}

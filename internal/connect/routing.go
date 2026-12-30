@@ -33,7 +33,18 @@ func routingPrefix(statement string) (table, local string) {
 	}
 	var clause string
 	switch {
-	case equal(verb, "SET") && (equal(second, "BLOCK") || equal(second, "CHUNK") || cql.AreaWrite(statement)):
+	case equal(verb, "COPY") && cql.AreaWrite(statement):
+		// The write goes to the table after INTO. The source can have any name.
+		for word := second; word != "" && !equal(word, "FROM"); {
+			word, tail = cql.Word(tail)
+		}
+		_, tail = cql.Word(tail)
+		if word, rest := cql.Word(tail); equal(word, "INTO") {
+			table, _ = cql.Word(rest)
+		}
+		return table, ""
+	case equal(verb, "SET") && (equal(second, "BLOCK") || equal(second, "CHUNK") || cql.AreaWrite(statement)),
+		equal(verb, "MOVE") && cql.AreaWrite(statement):
 		clause = "IN"
 	case equal(verb, "DELETE") && (equal(second, "BLOCK") || cql.AreaWrite(statement)),
 		equal(verb, "GET"), equal(verb, "AGGREGATE"),

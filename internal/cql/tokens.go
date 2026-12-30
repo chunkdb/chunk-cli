@@ -172,15 +172,22 @@ func ValidIdentifier(name string) bool {
 	return name != "" && (name[0] < '0' || name[0] > '9') && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
 
-// AreaWrite recognizes SET and DELETE over AREA or BLOCKS, and SET CHUNKS.
+// AreaWrite recognizes SET, DELETE, COPY and MOVE over AREA or BLOCKS, and SET
+// CHUNKS.
 func AreaWrite(statement string) bool {
 	verb, rest := Word(statement)
 	object, _ := Word(rest)
 	switch {
 	case strings.EqualFold(verb, "SET"):
 		return strings.EqualFold(object, "AREA") || strings.EqualFold(object, "BLOCKS") || strings.EqualFold(object, "CHUNKS")
-	case strings.EqualFold(verb, "DELETE"):
+	case strings.EqualFold(verb, "DELETE"), AreaCopy(statement):
 		return strings.EqualFold(object, "AREA") || strings.EqualFold(object, "BLOCKS")
 	}
 	return false
+}
+
+// AreaCopy recognizes COPY and MOVE.
+func AreaCopy(statement string) bool {
+	verb, _ := Word(statement)
+	return strings.EqualFold(verb, "COPY") || strings.EqualFold(verb, "MOVE")
 }
