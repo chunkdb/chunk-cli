@@ -9,6 +9,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what to change in an application that used 1.x, and [Upgrade to chunkdb 2.0](https://github.com/chunkdb/chunkdb/blob/main/docs/UPGRADING.md) describes the server side.
 
 ### Added
+- Take WITHIN after AREA AROUND in every statement with a round area, and refuse it before sending when the server does not report `area_within`. Check GET AREA and GET BLOCKS pages after a cursor outside the area, which servers with this feature accept. Earlier builds refused such a page. Part of chunkdb/chunkdb#490.
 - Print how a read finds its blocks with EXPLAIN, in text and JSON. Check the plan, refuse the statement before sending when the server does not report `explain`, and keep index bounds that are not UTF-8. Part of chunkdb/chunkdb#493.
 - Update or delete blocks over AREA, AREA AROUND and BLOCKS and replace several chunks with SET CHUNKS. Print chunk and block counts, chunk versions and typed RETURNING rows, and check every chunk form before sending.
 - Print the position of a reply with `--position`, and run a read or a transaction file on any member after that position with `--after-position`, or on the leader after every acknowledged write with `--after-latest`. `--within` bounds the wait. `--read-own-writes` lets the shell carry the position by itself, also after a change of the leader. The server must report `read_positions`. Part of chunkdb/chunkdb#486.

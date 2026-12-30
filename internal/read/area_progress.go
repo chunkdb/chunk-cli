@@ -2,14 +2,6 @@ package read
 
 import "math/big"
 
-func (r areaPageRequest) nextArea(point [3]int64) ([3]int64, bool) {
-	next := r.nextPoint(point)
-	if next == nil {
-		return [3]int64{}, false
-	}
-	return *next, true
-}
-
 func areaCheckpoint(check func() error) error {
 	if check != nil {
 		return check()
@@ -28,25 +20,10 @@ func (r areaPageRequest) boxRank(point [3]int64) *big.Int {
 	return rank
 }
 
-func (r areaPageRequest) boxProgress(cursor *[3]int64, limit uint64) bool {
-	total := big.NewInt(1)
-	for axis := range r.dims {
-		width := new(big.Int).Sub(big.NewInt(r.last[axis]), big.NewInt(r.first[axis]))
-		total.Mul(total, width.Add(width, big.NewInt(1)))
-	}
-	start := new(big.Int)
-	if r.after != nil {
-		start.Add(r.boxRank(*r.after), big.NewInt(1))
-	}
-	visited := new(big.Int).Sub(total, start)
-	if cursor != nil {
-		end := r.boxRank(*cursor)
-		if end.Cmp(start) < 0 || new(big.Int).Add(end, big.NewInt(1)).Cmp(total) >= 0 {
-			return false
-		}
-		visited.Sub(end, start).Add(visited, big.NewInt(1))
-	}
-	return visited.Sign() >= 0 && visited.Cmp(new(big.Int).SetUint64(limit)) <= 0
+// boxProgress reports whether at most limit cells lie from start to end.
+func (r areaPageRequest) boxProgress(start, end [3]int64, limit uint64) bool {
+	before := new(big.Int).Sub(r.boxRank(end), r.boxRank(start))
+	return before.Cmp(new(big.Int).SetUint64(limit)) < 0
 }
 
 func (r areaPageRequest) lastPoint() [3]int64 {
@@ -57,25 +34,9 @@ func (r areaPageRequest) lastPoint() [3]int64 {
 	return point
 }
 
-// Each step admits a complete fastest-axis interval, never one cell at a time.
-func (r areaPageRequest) ballProgress(cursor *[3]int64, limit uint64, check func() error) (bool, error) {
-	point, exists := r.firstPoint(), true
-	if r.after != nil {
-		point, exists = r.nextArea(*r.after)
-	}
-	if !exists {
-		return cursor == nil, nil
-	}
-	end := r.lastPoint()
-	if cursor != nil {
-		end = *cursor
-		if CoordLess(end, point, r.dims) {
-			return false, nil
-		}
-		if _, following := r.nextArea(end); !following {
-			return false, nil
-		}
-	}
+// ballProgress is boxProgress for a ball. Each step admits a complete
+// fastest-axis interval, never one cell at a time.
+func (r areaPageRequest) ballProgress(point, end [3]int64, limit uint64, check func() error) (bool, error) {
 	remaining := new(big.Int).SetUint64(limit)
 	for {
 		if err := areaCheckpoint(check); err != nil {
@@ -102,26 +63,38 @@ func (r areaPageRequest) ballProgress(cursor *[3]int64, limit uint64, check func
 		if rowEnd == end {
 			return true, nil
 		}
-		point, exists = r.nextArea(rowEnd)
-		if !exists {
+		next := r.nextPoint(rowEnd)
+		if next == nil {
 			return false, nil
 		}
+		point = *next
 	}
 }
 
+// validProgressChecked reports whether a page of at most limit cells can end at
+// cursor with cells left after it, or without a cursor at the end of the area.
 func (r areaPageRequest) validProgressChecked(cursor *[3]int64, limit uint64, check func() error) (bool, error) {
 	if err := areaCheckpoint(check); err != nil {
 		return false, err
 	}
-	if cursor != nil && (!r.contains(*cursor) || r.after != nil && !CoordLess(*r.after, *cursor, r.dims)) {
+	if cursor != nil && !r.contains(*cursor) {
 		return false, nil
 	}
-	var valid bool
+	start := r.firstPoint()
+	valid := cursor == nil
 	var err error
-	if !r.around {
-		valid = r.boxProgress(cursor, limit)
-	} else {
-		valid, err = r.ballProgress(cursor, limit, check)
+	if start != nil {
+		var end [3]int64
+		if cursor == nil {
+			end = r.lastPoint()
+		} else if end = *cursor; CoordLess(end, *start, r.dims) || r.nextPoint(end) == nil {
+			return false, nil
+		}
+		if r.around {
+			valid, err = r.ballProgress(*start, end, limit, check)
+		} else {
+			valid = r.boxProgress(*start, end, limit)
+		}
 	}
 	if err != nil {
 		return false, err

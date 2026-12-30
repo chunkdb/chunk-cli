@@ -15,15 +15,15 @@ Use a single endpoint for all `IF VERSION` guards and connection IDs. See [addre
 | `GET BLOCK point FROM table`, `COLUMNS`, `WITH VERSION`, `WITH SCHEMA` in either order | Statement → [block][block] and [metadata][metadata] |
 | `GET BLOCKS (point), ... FROM table`, `COLUMNS`, `WITH VERSION`, `WITH SCHEMA` | Statement → [point list][points] |
 | `GET BLOCKS FROM table WHERE condition`, `COLUMNS`, `LIMIT`, `AFTER 'cursor'`, `ALLOW SCAN` | Statement, `--in` for WHERE parameters → [lookup page][lookup] |
-| `GET AREA first TO last FROM table` or `GET AREA AROUND center RADIUS r FROM table`, `COLUMNS`, `WHERE`, `WITH SCHEMA`, `LIMIT`, `AFTER chunk_coord`, `SCALE factor USING MAX/MIN/MODE/FIRST/ANY` | Statement, `--blocks` for individual rows/samples → [area output][area] |
+| `GET AREA first TO last FROM table` or `GET AREA AROUND center RADIUS r [WITHIN first TO last] FROM table`, `COLUMNS`, `WHERE`, `WITH SCHEMA`, `LIMIT`, `AFTER chunk_coord`, `SCALE factor USING MAX/MIN/MODE/FIRST/ANY` | Statement, `--blocks` for individual rows/samples → [area output][area] |
 | `GET BLOCKS first TO last FROM table`, the same trailing options as GET AREA plus `ALLOW SCAN` with WHERE | Statement → [area output][area]. Endpoints are block coordinates and the cursor is a chunk coordinate. `--hello-option block_value_lookup=true` opts into indexed admission for larger rectangular filters. |
 | `GET CHUNK chunk_coord FROM table [COLUMNS ...]` | Statement. `--blocks` prints rows and `--out file` saves the form → [chunk output][chunk] and [export][exec] |
 | `SET BLOCK point IN table assignments` with literals, `$n` or expressions<br>`IF VERSION n`, `IF VERSION $n` or `IF condition`<br>`RETURNING [OLD/NEW] *` or column list<br>`PUBLISH 'channel' text/hex/$n`<br>`TAG $n` | Statement, `--in` or `--in-null` for parameters → [executor][exec] and [RETURNING][returning] |
 | `DELETE BLOCK point FROM table`, same IF/PUBLISH/TAG clauses<br>`RETURNING [OLD] *` or column list | Statement → [executor][exec] and [RETURNING][returning] |
 | `SET CHUNK chunk_coord IN table [COLUMNS ...] $n`, `IF ABSENT` or `IF VERSION n`, `PUBLISH`, `TAG $n` | Statement with numbered `--in` → [checked form import][import] |
 | `SET CHUNK ... META assignments` or `SET CHUNK ... BLOCKS (SET point assignments), (DELETE point), ...`<br>same IF/PUBLISH/TAG clauses | Statement → [executor][exec] |
-| `AGGREGATE CHUNK`, `AREA ... TO ...`, `AREA AROUND ... RADIUS ...` or `BLOCKS ... TO ...`, `FROM table` and `COUNT(*)`, `SUM/MIN/MAX/AVG(column)` list<br>`WHERE` and `BY CHUNK` | Statement → [aggregate output][aggregate] |
-| `SCAN CHUNKS FROM table`, `AREA ... TO ...` or `AREA AROUND ... RADIUS ...` immediately after the table, or `BLOCKS ... TO ...` in the option list<br>`LIMIT`, `AFTER chunk_coord`, `SINCE revision`, `WITH DATA`, `COLUMNS name,...` or `COLUMNS (name,...)`, `WHERE` | Statement → [scan page][scan] and [forms/tombstones][scan-data]. COLUMNS requires WITH DATA, as does SINCE combined with WHERE or BLOCKS. |
+| `AGGREGATE CHUNK`, `AREA ... TO ...`, `AREA AROUND ... RADIUS ... [WITHIN ... TO ...]` or `BLOCKS ... TO ...`, `FROM table` and `COUNT(*)`, `SUM/MIN/MAX/AVG(column)` list<br>`WHERE` and `BY CHUNK` | Statement → [aggregate output][aggregate] |
+| `SCAN CHUNKS FROM table`, `AREA ... TO ...` or `AREA AROUND ... RADIUS ... [WITHIN ... TO ...]` immediately after the table, or `BLOCKS ... TO ...` in the option list<br>`LIMIT`, `AFTER chunk_coord`, `SINCE revision`, `WITH DATA`, `COLUMNS name,...` or `COLUMNS (name,...)`, `WHERE` | Statement → [scan page][scan] and [forms/tombstones][scan-data]. COLUMNS requires WITH DATA, as does SINCE combined with WHERE or BLOCKS. |
 | `EXPLAIN` before GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE | Statement on a server with `explain`, `--in` for WHERE parameters → [read plan][read-plan] |
 | `COMPACT TOMBSTONES table BEFORE revision`<br>`SHOW TABLE STATS table` | Statement → [statement reply dispatch][dispatch] |
 | `CREATE TABLE [IF NOT EXISTS] table (definitions)`<br>2D/3D `CHUNK` and `LARGE` geometry, `CHUNK COLUMNS`, inline and table `CHECK [name] (condition)`, `WITH` options | Statement → [executor][exec]. Types are `uN`, `iN`, `bool`, `f32`, `f64`, `bits(N)`, `text(N)` and `bytes(N)`. Definition options are `NULL`, `REQUIRED` and `DEFAULT literal/COMMIT_TIME` as allowed by the column domain. |
@@ -33,9 +33,9 @@ Use a single endpoint for all `IF VERSION` guards and connection IDs. See [addre
 | `CREATE INDEX [IF NOT EXISTS] name ON table (column [PREFIX n])`<br>`DROP INDEX [IF EXISTS] name ON table` | Statement → [executor][exec]. Inspect the definitions with DESCRIBE. |
 | `DROP TABLE [IF EXISTS] table`<br>`SWAP TABLES first, second`<br>`ENABLE FEATURE name` (bare word or quoted) | Statement → [executor][exec] |
 | `SHOW TABLES`<br>`DESCRIBE table`<br>`SHOW STATUS` | Statement → [table list/status][dispatch] and [schema output][schema] |
-| `RECOVER TABLE table`<br>`CHECK TABLE table [CHUNK point / AREA first TO last / AREA AROUND center RADIUS r]`<br>`PROMOTE TABLE table` | Raw Exec only: operator statements run as quoted CQL. See [Backup](BACKUP.md#check-for-damaged-chunks) and [Connection](CONNECTION.md#promote-a-follower) → [reply dispatch][dispatch] |
+| `RECOVER TABLE table`<br>`CHECK TABLE table [CHUNK point / AREA first TO last / AREA AROUND center RADIUS r [WITHIN first TO last]]`<br>`PROMOTE TABLE table` | Raw Exec only: operator statements run as quoted CQL. See [Backup](BACKUP.md#check-for-damaged-chunks) and [Connection](CONNECTION.md#promote-a-follower) → [reply dispatch][dispatch] |
 | `MIGRATE 'name' statement [; statement ...]` and `SHOW MIGRATIONS` | Statement, [`migrate file`][migrations] or [`migrations`][migrations-list]. Steps are CREATE/ALTER/DROP TABLE, CREATE/DROP SLOT, GRANT and REVOKE, subject to the server’s migration restrictions. |
-| `SET AREA first TO last`, `SET AREA AROUND center RADIUS r` or `SET BLOCKS first TO last`, `IN table column = expression [, ...]`<br>`DELETE` over the same selections `FROM table`<br>`WHERE`, `RETURNING [OLD/NEW]`, `TAG $n` | Statement on a server with `area_writes` → [counts and versions][area-write] and [typed rows][returning] |
+| `SET AREA first TO last`, `SET AREA AROUND center RADIUS r [WITHIN first TO last]` or `SET BLOCKS first TO last`, `IN table column = expression [, ...]`<br>`DELETE` over the same selections `FROM table`<br>`WHERE`, `RETURNING [OLD/NEW]`, `TAG $n` | Statement on a server with `area_writes` → [counts and versions][area-write] and [typed rows][returning] |
 | `COPY` over the same selections `FROM source INTO target AT point`<br>`MOVE` over the same selections `IN table AT point`<br>`CLEAR ABSENT`, `WHERE`, `RETURNING [OLD/NEW]`, `TAG $n` | Statement on a server with `area_copy` → [counts and versions][area-write] and [typed rows][returning] of the target table |
 | `SET CHUNKS IN table (cx cy [cz] $n [IF VERSION v / IF ABSENT]), ... [TAG $n]` | Statement on a server with `area_writes`, with one `--in n=file` for each form → [checked chunk imports][import] and [counts and versions][area-write] |
 | `ID $n` as the last clause of SET BLOCK, DELETE BLOCK, SET CHUNK and BEGIN<br>`SHOW COMMIT $1` | `--id id`, or the clause with `--in`, on a server with `request_ids` → [ID clause][request-id]. [`--retry-id`][repeat] repeats after an unknown outcome. |
@@ -191,7 +191,7 @@ OK
 [attribute]: ../internal/chunkclient/read_position.go
 [admin]: ../internal/chunkclient/statement_reply.go#L72
 [form]: ../internal/chunkclient/chunk_section_values.go#L56
-[page]: ../internal/read/area_page.go#L237
+[page]: ../internal/read/area_page.go#L276
 [schema-reader]: ../internal/chunkclient/schema.go#L220
 [stats]: ../internal/chunkclient/features.go#L128
 [status]: ../internal/chunkclient/features.go#L23
