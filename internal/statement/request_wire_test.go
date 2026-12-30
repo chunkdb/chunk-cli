@@ -212,6 +212,13 @@ func TestUnsupportedStatementsAreNotSent(t *testing.T) {
 		{"area_writes", nil, []string{"DELETE BLOCKS 0 0 TO 1 1 FROM world RETURNING *"}},
 		{"area_copy", []string{"area_writes"}, []string{"COPY AREA 0 0 TO 1 1 FROM plans INTO world AT 4 4"}},
 		{"area_copy", []string{"area_writes"}, []string{"MOVE BLOCKS 0 0 TO 1 1 IN world AT 4 4 RETURNING *"}},
+		{"area_within", []string{"area_paging"}, []string{"GET AREA AROUND 0 0 RADIUS 1 WITHIN 0 0 TO 1 1 FROM world"}},
+		{"area_within", nil, []string{"SCAN CHUNKS FROM world AREA AROUND 0 0 0 RADIUS 1WITHIN 0 0 0 TO 1 1 1 WITH DATA"}},
+		{"area_within", nil, []string{"AGGREGATE AREA AROUND 0 0 RADIUS 1 within 0 0 TO 1 1 FROM world COUNT(*)"}},
+		{"area_within", []string{"area_writes"}, []string{"DELETE AREA AROUND 0 0 RADIUS 1 WITHIN 0 0 TO 1 1 FROM world"}},
+		{"area_within", []string{"area_copy"}, []string{"MOVE AREA AROUND 0 0 RADIUS 1 WITHIN 0 0 TO 1 1 IN world AT 4 4"}},
+		{"area_within", []string{"explain"}, []string{"EXPLAIN GET AREA AROUND 0 0 RADIUS 1 WITHIN 0 0 TO 1 1 FROM world"}},
+		{"area_within", nil, []string{"CHECK TABLE world AREA AROUND 0 0 RADIUS 1 WITHIN 0 0 TO 1 1"}},
 		{"request_ids", nil, []string{"--in", id, idWrite}},
 		{"request_ids", nil, []string{"--id", "a", "--retry-id", "1s", "DELETE BLOCK 0 0 FROM world"}},
 		{"request_ids", nil, []string{"--id", "a", "SHOW COMMIT"}},
@@ -227,6 +234,46 @@ func TestUnsupportedStatementsAreNotSent(t *testing.T) {
 		if code != 1 || out != "" || !strings.Contains(failure, "the feature "+tc.feature+",") || !strings.Contains(failure, "nothing was sent") {
 			t.Fatal(tc.args, code, out, failure)
 		}
+	}
+}
+
+// TestAreaWithinWire sends every statement that takes a clipped ball unchanged
+// and reads its reply.
+func TestAreaWithinWire(t *testing.T) {
+	const ball = "AREA AROUND 0 0 RADIUS 2 WITHIN 0 0 TO 9 9"
+	hello := testwire.FeatureHello("area_within", "area_writes", "area_copy", "explain", "area_paging")
+	write := testwire.Map("chunks", ":1\r\n", "blocks", ":2\r\n", "versions", "*1\r\n*3\r\n:0\r\n:0\r\n:42\r\n")
+	const written = "chunks = 1\nblocks = 2\nversions:\n  1) [0, 0, 42]\n"
+	scan := func(chunk string) string {
+		return testwire.Map("chunks", "*1\r\n*3\r\n"+chunk+":3\r\n", "more", "#f\r\n", "epoch", testwire.Bulk(testwire.Epoch), "position", ":9\r\n", "retained_deletion_floor", ":0\r\n")
+	}
+	for _, tc := range []struct{ statement, reply, want string }{
+		{"SET " + ball + " IN world v = 1", write, written},
+		{"DELETE " + ball + " FROM world", write, written},
+		{"COPY " + ball + " FROM plans INTO world AT -16 -16", write, written},
+		{"MOVE " + ball + " IN world AT 4 4", write, written},
+		{"AGGREGATE " + ball + " FROM world COUNT(*)", testwire.Map("count(*)", ":2\r\n"), "count(*) = 2\n"},
+		{"AGGREGATE " + ball + " FROM world COUNT(*) BY CHUNK", "*1\r\n*3\r\n:0\r\n:1\r\n:2\r\n", "1) [0, 1, 2]\n"},
+		{"SCAN CHUNKS FROM world " + ball, scan(":0\r\n:1\r\n"), "chunks:\n  1) [0, 1, 3]\n"},
+		{"SCAN CHUNKS FROM world " + ball, scan(":-1\r\n:1\r\n"), ""},
+		{"EXPLAIN GET " + ball + " FROM world", planWire(), "statement = GET BLOCKS\n"},
+	} {
+		code, out, failure := runSessions(t, "", [][]testwire.Exchange{testwire.Conversation(hello, testwire.Sent(tc.statement, tc.reply))}, tc.statement)
+		if tc.want == "" {
+			if code != 1 || out != "" || !strings.Contains(failure, "outside the scanned area") {
+				t.Error(tc.statement, code, out, failure)
+			}
+		} else if code != 0 || failure != "" || !strings.HasPrefix(out, tc.want) {
+			t.Error(tc.statement, code, out, failure)
+		}
+	}
+	statement := "DELETE " + ball + " FROM world"
+	file := testwire.WriteTransactionFile(t, "BEGIN\n"+statement+"\nCOMMIT\n")
+	staged := testwire.Map("chunks", ":1\r\n", "blocks", ":2\r\n", "versions", "_\r\n")
+	code, out, failure := runSessions(t, "", [][]testwire.Exchange{testwire.Conversation(hello, testwire.Sent("BEGIN", "+OK\r\n"),
+		testwire.Sent(statement, staged), testwire.Sent("COMMIT", ":43\r\n"))}, "transaction", file)
+	if code != 0 || failure != "" || !strings.HasSuffix(out, "43\n") {
+		t.Fatal(code, out, failure)
 	}
 }
 

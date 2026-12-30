@@ -113,7 +113,7 @@ With WHERE or a BLOCKS selection, the count and rows show only the retained bloc
 
 `SCAN CHUNKS` lists rows of chunk coordinates and retained versions as `[cx,cy,version]` or `[cx,cy,cz,version]`.
 `WITH DATA` adds the decoded chunk. JSON entries contain `{cx,cy,cz?,version,deleted,chunk}`. A tombstone has `deleted: true` and `chunk: null`.
-`SCAN CHUNKS FROM table AREA cx0 cy0 [cz0] TO cx1 cy1 [cz1]` or `AREA AROUND cx cy [cz] RADIUS r` lists the chunks inside the area, in coordinate order. Put the selector immediately after the table name. The CLI refuses a page with a chunk outside the area.
+`SCAN CHUNKS FROM table AREA cx0 cy0 [cz0] TO cx1 cy1 [cz1]` or `AREA AROUND cx cy [cz] RADIUS r` lists the chunks inside the area, in coordinate order. Put the selector immediately after the table name. The CLI refuses a page with a chunk outside the area. A radius also takes [WITHIN](#divide-a-round-area).
 `SCAN CHUNKS FROM table BLOCKS x0 y0 [z0] TO x1 y1 [z1]` keeps chunks with blocks inside those bounds. With `WITH DATA`, each form contains only the selected blocks.
 With BLOCKS, LIMIT can count excluded candidates and `after` can lie outside the selection. Copy that chunk coordinate into the next page. BLOCKS or WHERE with SINCE requires WITH DATA, and a null form tells the consumer to remove the chunk from its filtered copy.
 `SINCE` includes retained deletions and selects chunks whose stored change revision exceeds the supplied revision. The minimum reported version has no effect on this filter.
@@ -482,6 +482,7 @@ Continue the same selector strictly AFTER the returned coordinate while `more` i
 The final page has `more = false` and `after = NULL`.
 Use exactly two axes for a two-dimensional table and three for a three-dimensional table, including a third zero axis.
 GET BLOCKS uses block coordinates for the selection and chunk coordinates for the AFTER cursor.
+On a server that reports `area_within` in `hello`, AFTER can lie outside the area. The page starts at the first chunk of the area after it. An older server returns `INVALID_ARGUMENT`.
 
 ```sh docs-check-shell
 chunk-cli --uri "$CHUNKDB_URI" "GET AREA 10 0 TO 12 0 FROM world LIMIT 2"
@@ -505,3 +506,15 @@ WITH SCHEMA adds a leading schema line; JSON returns `{schema_version, page}` wi
 Independent requests can observe intervening writes; pages in an open transaction use its snapshot and pending writes.
 The CLI runs one page per statement and does not accumulate or retry earlier pages.
 The original request deadline also covers area validation and output preparation; expiry closes the connection and ends an open transaction.
+
+## Divide a round area
+
+`AREA AROUND cx cy [cz] RADIUS r WITHIN x0 y0 [z0] TO x1 y1 [z1]` keeps only the chunks of a round area inside a box of chunks, corners included. It works in GET AREA, SCAN CHUNKS, AGGREGATE, SET, DELETE, COPY, MOVE and CHECK TABLE, and behind EXPLAIN. The server must report `area_within` in `hello`. Otherwise the CLI sends nothing.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "GET AREA AROUND 0 0 RADIUS 8 WITHIN -8 -8 TO -1 8 FROM world LIMIT 64 AFTER -3 0"
+chunk-cli --uri "$CHUNKDB_URI" "GET AREA AROUND 0 0 RADIUS 8 WITHIN 0 -8 TO 8 8 FROM world LIMIT 64 AFTER -3 0"
+```
+
+Limits count only the chunks inside the box. If the box leaves no chunk, the statement selects nothing. AT of COPY and MOVE belongs to the corner of the whole round area, so all parts take the same AT.
+To read the parts together, ask for a page of each part AFTER the same coordinate. Of the parts with `more = true` take the lowest `after`, keep the chunks up to it, and use it as the next AFTER for every part.

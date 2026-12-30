@@ -105,6 +105,8 @@ Data
   SET | DELETE AREA, AREA AROUND or BLOCKS [WHERE] [RETURNING], SET CHUNKS
   COPY selection FROM source INTO target AT x y [z] [CLEAR ABSENT] [WHERE] [RETURNING]
   MOVE selection IN table AT x y [z] with the same options
+  AREA AROUND cx cy [cz] RADIUS r takes WITHIN x0 y0 [z0] TO x1 y1 [z1] in every
+  statement. It keeps the chunks inside that box.
   SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH, TAG $n and ID $n.
   IF VERSION requires a single server address or --managed.
 Tables and migrations
