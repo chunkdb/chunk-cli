@@ -159,6 +159,8 @@ func loginError(login chunkclient.Login, err error) error {
 	switch {
 	case login.User == "" && errors.Is(err, chunkclient.ErrAuthRequired):
 		return fmt.Errorf("connecting failed: %w (log in with --user or chunk://user:password@host/)", err)
+	case errors.Is(err, chunkclient.ErrAuthFailed) && errors.As(err, &serverErr) && serverErr.LoginReason() == chunkclient.ReasonNoGroupUsers:
+		return fmt.Errorf("connecting failed: %w (this server has not checked the password)", err)
 	case errors.Is(err, chunkclient.ErrAuthFailed) && errors.As(err, &serverErr) && serverErr.LoginReason() != "channel_binding":
 		return fmt.Errorf("connecting failed: %w (check the password from --password-file, the URI or %s)", err, passwordEnv)
 	}

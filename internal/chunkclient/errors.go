@@ -144,6 +144,10 @@ func (e *ServerError) ClosesConnection() bool {
 	return false
 }
 
+// ReasonNoGroupUsers is the reason of AUTH_FAILED from a server that still looks
+// for its group or joins it. It has not checked the password.
+const ReasonNoGroupUsers = "no_group_users"
+
 // LoginReason returns the underlying login error when the connection reached
 // its authentication failure limit.
 func (e *ServerError) LoginReason() string {

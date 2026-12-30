@@ -80,6 +80,10 @@ func Endpoint(uri string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(uri, "chunk://"), "/")
 }
 
-func MultiURI(first, second string) string {
-	return "chunk://" + Endpoint(first) + "," + Endpoint(second) + "/"
+func MultiURI(uris ...string) string {
+	endpoints := make([]string, len(uris))
+	for i, uri := range uris {
+		endpoints[i] = Endpoint(uri)
+	}
+	return "chunk://" + strings.Join(endpoints, ",") + "/"
 }

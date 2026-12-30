@@ -139,6 +139,32 @@ func TestReplicationGroupStates(t *testing.T) {
 	}
 }
 
+// A learner says whether it wants a vote, except on an earlier server.
+func TestReplicationGroupWantsVote(t *testing.T) {
+	yes, no := true, false
+	b := foundationBulk
+	parse := func(wants ...Value) (*ReplicationGroupStatus, error) {
+		member := func(id string, extra ...Value) Value {
+			return foundationMap(append([]Value{b("member_id"), b(id), b("identity"), b(strings.Repeat(id, 32)), b("endpoint"), b("chunks://" + id + ".example/")}, extra...)...)
+		}
+		return ParseReplicationGroup(foundationMap(b("state"), b("bootstrapped"), b("writes_fenced"), Value{Kind: KindBool, Bool: true}, b("group_id"), b(strings.Repeat("a", 32)),
+			b("member_id"), b("a"), b("identity"), b(strings.Repeat("a", 32)), b("genesis"), b(strings.Repeat("b", 64)), b("configuration_index"), Value{Kind: KindInteger, Text: "7"},
+			b("voters"), Value{Kind: KindArray, Items: []Value{member("a")}}, b("learners"), Value{Kind: KindArray, Items: []Value{member("c", wants...)}}))
+	}
+	for _, tc := range []struct {
+		wants []Value
+		want  *bool
+	}{{nil, nil}, {[]Value{b("wants_vote"), {Kind: KindBool, Bool: true}}, &yes}, {[]Value{b("wants_vote"), {Kind: KindBool}}, &no}} {
+		group, err := parse(tc.wants...)
+		if err != nil || !reflect.DeepEqual(group.Learners[0].WantsVote, tc.want) || group.Voters[0].WantsVote != nil {
+			t.Fatal(group, err)
+		}
+	}
+	if _, err := parse(b("wants_vote"), b("yes")); err == nil {
+		t.Fatal("accepted a wish as text")
+	}
+}
+
 func TestReplicationGroupReport(t *testing.T) {
 	b := foundationBulk
 	number := func(text string) Value { return Value{Kind: KindInteger, Text: text} }

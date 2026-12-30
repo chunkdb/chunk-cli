@@ -299,6 +299,7 @@ func TestGroupPrintsPendingChanges(t *testing.T) {
 	show := func(changes ...string) string {
 		return testwire.Map(append(testwire.GroupFields("a", "leader", "a", 1), "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b", "later", "#t\r\n"),
 			"entry_version", ":1\r\n", "known_features", "(18446744073709551615\r\n", "log_entry_version", ":1\r\n", "log_features", ":7\r\n",
+			"learners", "*1\r\n"+testwire.GroupMember("c", "wants_vote", "#t\r\n"),
 			"peer_secret_digests", "*2\r\n"+bulk("first")+bulk("second"), "later", testwire.Map("x", ":1\r\n"),
 			"pending_changes", fmt.Sprintf("*%d\r\n", len(changes))+strings.Join(changes, ""),
 			"progress", "*1\r\n"+testwire.Map("member_id", bulk("b"), "identity", bulk(testwire.MemberIdentity("b")), "connected", "#f\r\n", "matched_index", ":0\r\n",
@@ -313,7 +314,7 @@ func TestGroupPrintsPendingChanges(t *testing.T) {
 	code, out, failure := runGroupCommand(t, group, "group")
 	want := "pending_changes:\n  1) change = replace c (" + old + ") with c (" + fresh + "), waiting, from configuration 7\n" +
 		"  2) change = remove c (" + old + "), later_state\n  3) kind = later_kind, state = joint, member_id = c, weight = 3\n"
-	if code != 0 || failure != "" || !strings.Contains(out, want) || !strings.Contains(out, "peer_secret_digests = [first, second]\n") ||
+	if code != 0 || failure != "" || !strings.Contains(out, want) || !strings.Contains(out, ".example:4242/, wants_vote = true, role = unknown\n") || !strings.Contains(out, "peer_secret_digests = [first, second]\n") ||
 		!strings.Contains(out, "known_features = 18446744073709551615\n") || !strings.Contains(out, "entry_version = NULL, known_features = NULL") {
 		t.Fatal(code, out, failure)
 	}

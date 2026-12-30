@@ -39,9 +39,12 @@ func (g ReplicationGroup) Serving() bool {
 }
 
 // ReplicationMember is one entry of the member lists. Replaces is the identity
-// of the voter whose vote this member takes, or empty.
+// of the voter whose vote this member takes, or empty. WantsVote says of a
+// learner whether it gets a vote by itself once it has caught up. It is nil in
+// the other lists and on an earlier server.
 type ReplicationMember struct {
 	MemberID, Identity, Endpoint, Replaces string
+	WantsVote                              *bool
 }
 
 // CompareMembers orders members by member ID and then by identity.
@@ -285,6 +288,12 @@ func parseGroupMembers(command, key string, list Value) ([]ReplicationMember, er
 				return nil, err
 			}
 			member.Replaces = string(replaces.Bulk)
+		}
+		if wants, found := item.Lookup("wants_vote"); found {
+			if err := validateReplyFields(command, item, replyField{"wants_vote", KindBool, false}); err != nil {
+				return nil, err
+			}
+			member.WantsVote = &wants.Bool
 		}
 		ordered := i == 0 || CompareMembers(members[i-1], member) < 0
 		if key == "joining" {

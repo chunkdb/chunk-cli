@@ -180,7 +180,7 @@ OK
 [password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
 [login]: ../internal/chunkclient/client.go#L220
-[hello-output]: ../internal/connect/connection.go#L430
+[hello-output]: ../internal/connect/connection.go#L435
 [resp]: ../internal/chunkclient/resp.go#L169
 [output]: ../internal/output/value.go#L140
 [hello-reader]: ../internal/chunkclient/client.go#L308

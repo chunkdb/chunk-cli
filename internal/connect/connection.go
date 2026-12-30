@@ -150,9 +150,14 @@ func routingTableMismatch(table string) error {
 
 // DiscoveryError reports a sweep that could not establish a unique
 // writable primary. The next sweep starts from the first endpoint again.
-type DiscoveryError struct{ message string }
+type DiscoveryError struct {
+	message string
+	refusal error // A refused login, if no server accepted one.
+}
 
 func (e *DiscoveryError) Error() string { return e.message }
+
+func (e *DiscoveryError) Unwrap() error { return e.refusal }
 
 // PrimaryLocation names the server behind a connection. Identity is that of the
 // group member, which a member ID alone does not give after a replacement.
@@ -189,7 +194,7 @@ func (t Target) DialRelated(ctx context.Context, location PrimaryLocation, login
 	}
 	if group := client.Info().Replication.Group; !group.Serving() || group.Term != location.Term {
 		_ = client.Close()
-		return nil, &DiscoveryError{"replication leadership changed during reconnect"}
+		return nil, &DiscoveryError{message: "replication leadership changed during reconnect"}
 	}
 	return client, nil
 }
@@ -244,15 +249,15 @@ func (t Target) Open(ctx context.Context, login chunkclient.Login) (*chunkclient
 		}
 		if selected != nil {
 			_ = client.Close()
-			return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("multiple writable primaries for the table: %s and %s", primary.URI.Address(), endpoint.Address())}
+			return nil, PrimaryLocation{}, &DiscoveryError{message: fmt.Sprintf("multiple writable primaries for the table: %s and %s", primary.URI.Address(), endpoint.Address())}
 		}
 		selected, primary = client, PrimaryLocation{URI: endpoint, Epoch: epoch}
 	}
 	if inconclusive {
-		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("discovery inconclusive for the table (%s)", strings.Join(refusals, "; "))}
+		return nil, PrimaryLocation{}, &DiscoveryError{message: fmt.Sprintf("discovery inconclusive for the table (%s)", strings.Join(refusals, "; "))}
 	}
 	if selected == nil {
-		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("no writable primary for the table (%s)", strings.Join(refusals, "; "))}
+		return nil, PrimaryLocation{}, &DiscoveryError{message: fmt.Sprintf("no writable primary for the table (%s)", strings.Join(refusals, "; "))}
 	}
 	client := selected
 	selected = nil
