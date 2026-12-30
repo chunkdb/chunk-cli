@@ -19,12 +19,14 @@ func TestTxnStatements(t *testing.T) {
 		}
 	}
 	for statement, want := range map[string]bool{
-		"SET BLOCK 0 0 IN w a = 1": true,
-		"set chunk 0 0 in w $1":    true,
-		"DELETE BLOCK 0 0 FROM w":  true,
-		"GET BLOCK 0 0 FROM w":     false,
-		"CREATE TABLE w (a u8)":    false,
-		"":                         false,
+		"SET BLOCK 0 0 IN w a = 1":                  true,
+		"set chunk 0 0 in w $1":                     true,
+		"DELETE BLOCK 0 0 FROM w":                   true,
+		"COPY AREA 0 0 TO 1 1 FROM p INTO w AT 4 4": true,
+		"move blocks 0 0 TO 1 1 IN w AT 4 4":        true,
+		"GET BLOCK 0 0 FROM w":                      false,
+		"CREATE TABLE w (a u8)":                     false,
+		"":                                          false,
 	} {
 		if got := isWrite(statement); got != want {
 			t.Errorf("isWrite(%q) = %v, want %v", statement, got, want)

@@ -51,6 +51,9 @@ func requireFeatures(info *chunkclient.ServerInfo, statement string, parameters 
 		return fmt.Errorf("%s needs a server with the feature %s, which this server does not report; nothing was sent", what, feature)
 	}
 	if cql.AreaWrite(statement) {
+		if cql.AreaCopy(statement) {
+			return require("this write", "area_copy")
+		}
 		return require("this write", "area_writes")
 	}
 	if index, _ := write.IDParameter(statement); index != 0 {

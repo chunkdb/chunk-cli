@@ -19,18 +19,21 @@ func TestWriteTagParameterDoesNotMatchChunkFormNamedTag(t *testing.T) {
 
 func TestIDClause(t *testing.T) {
 	for statement, want := range map[string][2]int{
-		"SET BLOCK 0 0 IN w v = 1 ID $1":                      {1, 0},
-		"SET BLOCK 0 0 IN w v = $1 TAG $2 ID $3":              {3, 2},
-		"DELETE BLOCK 0 0 FROM w IF v = 1 id $1":              {1, 0},
-		"SET CHUNK 0 0 IN w $1 IF ABSENT TAG $2 ID $3":        {3, 2},
-		"SET CHUNK 0 0 IN w META a = $1 ID $2":                {2, 0},
-		"BEGIN ID $1":                                         {1, 0},
-		"BEGIN TAG $1 ID $2":                                  {2, 1},
-		"SET CHUNK 0 0 IN id $1":                              {0, 0},
-		"SET CHUNK 0 0 IN w COLUMNS a, id $1":                 {0, 0},
-		"SET BLOCK 0 0 IN w id = $1":                          {0, 0},
-		"SET AREA 0 0 TO 1 1 IN w v = 1 TAG $1":               {0, 1},
-		"SET CHUNKS IN w (0 0 $1), (1 0 $2 IF ABSENT) TAG $3": {0, 3},
+		"SET BLOCK 0 0 IN w v = 1 ID $1":                                {1, 0},
+		"SET BLOCK 0 0 IN w v = $1 TAG $2 ID $3":                        {3, 2},
+		"DELETE BLOCK 0 0 FROM w IF v = 1 id $1":                        {1, 0},
+		"SET CHUNK 0 0 IN w $1 IF ABSENT TAG $2 ID $3":                  {3, 2},
+		"SET CHUNK 0 0 IN w META a = $1 ID $2":                          {2, 0},
+		"BEGIN ID $1":                                                   {1, 0},
+		"BEGIN TAG $1 ID $2":                                            {2, 1},
+		"SET CHUNK 0 0 IN id $1":                                        {0, 0},
+		"SET CHUNK 0 0 IN w COLUMNS a, id $1":                           {0, 0},
+		"SET BLOCK 0 0 IN w id = $1":                                    {0, 0},
+		"SET AREA 0 0 TO 1 1 IN w v = 1 TAG $1":                         {0, 1},
+		"SET CHUNKS IN w (0 0 $1), (1 0 $2 IF ABSENT) TAG $3":           {0, 3},
+		"COPY AREA 0 0 TO 1 1 FROM p INTO w AT 4 4 WHERE v = $1 TAG $2": {0, 2},
+		"MOVE BLOCKS 0 0 TO 1 1 IN w AT 4 4 RETURNING * TAG $1":         {0, 1},
+		"MOVE BLOCKS 0 0 TO 1 1 IN w AT 4 4 WHERE tag = $1":             {0, 0},
 	} {
 		id, _ := IDParameter(statement)
 		tag, _ := writeTagParameter(statement)

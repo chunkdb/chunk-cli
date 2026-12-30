@@ -69,7 +69,7 @@ Independent edits to different blocks in the same chunk can both commit.
 GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, AGGREGATE and expressions that read chunk columns depend on the affected chunks' revisions.
 
 `ROLLBACK`, leaving the shell or losing the connection discards uncommitted writes.
-Transactions allow GET BLOCK, GET CHUNK, GET AREA, GET BLOCKS, AGGREGATE, SET BLOCK, DELETE BLOCK, SET CHUNK, [area writes and SET CHUNKS](COMMANDS.md#write-areas-and-several-chunks), DESCRIBE, PING, SHOW CONNECTIONS, CANCEL and KILL CONNECTION.
+Transactions allow GET BLOCK, GET CHUNK, GET AREA, GET BLOCKS, AGGREGATE, SET BLOCK, DELETE BLOCK, SET CHUNK, [area writes and SET CHUNKS](COMMANDS.md#write-areas-and-several-chunks), [COPY and MOVE](COMMANDS.md#copy-and-move-areas), DESCRIBE, PING, SHOW CONNECTIONS, CANCEL and KILL CONNECTION.
 `BEGIN READ ONLY` refuses writes and also allows SCAN CHUNKS without SINCE.
 Conditional `IF VERSION` writes and other statements are refused inside a transaction.
 Earlier relaxed writes used as inputs have their own durability boundary. Run FLUSH WAL after writing those inputs and before BEGIN when they need to survive a crash.
