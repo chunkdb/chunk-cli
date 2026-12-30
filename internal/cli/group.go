@@ -331,6 +331,34 @@ func explainGroupError(err error) error {
 	return fmt.Errorf("%w; %s", err, advice)
 }
 
+// describeChanges puts each pending change of the members into words for the
+// text output, one line each. A kind that this program does not know keeps its
+// fields.
+func describeChanges(reply chunkclient.Value) {
+	group, err := chunkclient.ParseReplicationGroup(reply)
+	list, _ := reply.Lookup("pending_changes")
+	if err != nil || len(list.Items) != len(group.PendingChanges) {
+		return
+	}
+	for i, change := range group.PendingChanges {
+		if !change.Known() {
+			continue
+		}
+		text := fmt.Sprintf("%s %s (%s)", change.Kind, change.MemberID, change.Identity)
+		if change.SuccessorID != "" {
+			text += fmt.Sprintf(" with %s (%s)", change.SuccessorID, change.SuccessorIdentity)
+		}
+		text += ", " + change.State
+		if change.FromConfiguration != nil {
+			text += fmt.Sprintf(", from configuration %d", *change.FromConfiguration)
+		}
+		bulk := func(text string) chunkclient.Value {
+			return chunkclient.Value{Kind: chunkclient.KindBulk, Bulk: []byte(text)}
+		}
+		list.Items[i] = chunkclient.Value{Kind: chunkclient.KindMap, Map: []chunkclient.MapEntry{{Key: bulk("change"), Value: bulk(text)}}}
+	}
+}
+
 // runGroup connects and runs one group command.
 func runGroup(opts globalOptions, command groupCommand, term output.Console, stdout io.Writer) error {
 	opts.Managed = true
@@ -348,6 +376,9 @@ func runGroup(opts globalOptions, command groupCommand, term output.Console, std
 		reply, err := target.InspectGroup(ctx, login)
 		if err != nil {
 			return err
+		}
+		if !command.json {
+			describeChanges(reply)
 		}
 		return output.PrintReply(stdout, reply, command.json)
 	}

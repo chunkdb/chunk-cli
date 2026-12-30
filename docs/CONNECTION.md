@@ -92,6 +92,14 @@ chunk-cli --uri "$GROUP_URI" --managed watch world
 
 The result includes the members from `SHOW REPLICATION GROUP`, `writes_fenced`, and the reported `term`, `leader_id` and `leader_endpoint` when available. If the seeds know different member lists, `group` prints the one with the highest `configuration_index`.
 In `voters`, `incoming_voters`, `learners` and `joining`, `role` is the member's own report for that term or `unknown` if unavailable. During a replacement two entries can share a `member_id`, so tell them apart by `identity`.
+In the text output each change of the members that is not complete is one line of `pending_changes`:
+
+```text
+pending_changes:
+  1) change = replace c (0c9d2f0e4b7a4c1f8e5d3a6b7c8d9e0f) with d (4e1f7a90b2c34d5e8f60718293a4b5c6), joint, from configuration 1841
+```
+
+Stop no member while a change has another state than `waiting`. The line ends with the `configuration_index` before the change. With `--json` a change has the fields `kind`, `state`, `member_id`, `identity`, `successor_id`, `successor_identity` and `from_configuration`. An earlier server and a member that does not lead do not report `pending_changes`.
 A seed that still waits for its group does not hide the others. If no seed is a member, `group` prints that server with its `reason` and `detail`.
 
 `--managed` routes statements and watches to a member that reports itself as the leader with `writes_fenced` false in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
@@ -156,7 +164,9 @@ Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or A
 - `bootstrapped` is a member. It includes `writes_fenced`, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. A member also lists `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
 - `role` is `leader`, `follower`, `candidate`, `learner`, `joining`, `removed` or `fenced`. A `joining` member still copies its first directory and serves no data. A `fenced` member has failed and needs a restart.
 - Each member entry has `member_id`, `identity` and `endpoint`. A member that takes the vote of another one also has `replaces` with the identity of that voter.
-- `durable_index` and `applied_durable_index` are the synced ends of the log and of the tables. The leader adds `progress`, `failures_tolerated` and `joining`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop. `joining` lists the servers that wait to replace the member with the same ID.
+- `durable_index` and `applied_durable_index` are the synced ends of the log and of the tables. The leader adds `progress`, `failures_tolerated`, `joining` and `pending_changes`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index`, `needs_snapshot`, `entry_version` and `known_features` of each other member. The last two are NULL if the member has not told this leader. `failures_tolerated` is the number of voters that can fail now before writes stop. `joining` lists the servers that wait to replace the member with the same ID.
+- `entry_version` and `known_features` say what the program of the member knows, `log_entry_version` and `log_features` what its log and directory need. Compare them on every member before you go back to an old program. [Meaning of the numbers](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md#versions-of-the-members)
+- `peer_secret_digests` has a digest of each peer secret that the member accepts, first the one that it sends. Members with the same secret show the same digest. Only a user with ADMIN on `*` gets it.
 
 The CLI prints states, roles and fields that it does not know as they are, and sends no statement to such a server.
 

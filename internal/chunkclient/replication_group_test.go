@@ -139,6 +139,81 @@ func TestReplicationGroupStates(t *testing.T) {
 	}
 }
 
+func TestReplicationGroupReport(t *testing.T) {
+	b := foundationBulk
+	number := func(text string) Value { return Value{Kind: KindInteger, Text: text} }
+	list := func(items ...Value) Value { return Value{Kind: KindArray, Items: items} }
+	no, null, most := Value{Kind: KindBool}, Value{Kind: KindNull}, Value{Kind: KindBigNumber, Text: "18446744073709551615"}
+	own, old, fresh := strings.Repeat("a", 32), strings.Repeat("c", 32), strings.Repeat("e", 32)
+	parse := func(extra ...Value) (*ReplicationGroupStatus, error) {
+		return ParseReplicationGroup(foundationMap(append([]Value{b("state"), b("bootstrapped"), b("writes_fenced"), no, b("group_id"), b(own), b("member_id"), b("a"),
+			b("identity"), b(own), b("genesis"), b(strings.Repeat("b", 64)), b("configuration_index"), number("7"), b("term"), number("2"), b("role"), b("leader"),
+			b("leader_id"), b("a"), b("leader_endpoint"), b("chunks://a.example:4242/"),
+			b("voters"), list(foundationMap(b("member_id"), b("a"), b("identity"), b(own), b("endpoint"), b("chunks://a.example:4242/"), b("later"), list(null)))}, extra...)...))
+	}
+	progress := func(extra ...Value) Value {
+		return foundationMap(append([]Value{b("member_id"), b("b"), b("identity"), b(old), b("connected"), no, b("matched_index"), number("0"),
+			b("applied_index"), number("0"), b("needs_snapshot"), no, b("later"), foundationMap()}, extra...)...)
+	}
+	change := func(kind, state string, extra ...Value) Value {
+		return foundationMap(append([]Value{b("kind"), b(kind), b("state"), b(state), b("later"), list(number("1"))}, extra...)...)
+	}
+	member := []Value{b("member_id"), b("c"), b("identity"), b(old)}
+	with := func(extra ...Value) []Value { return append(slices.Clone(member), extra...) }
+
+	// An earlier server, or a member that does not lead.
+	g, err := parse(b("progress"), list(progress()))
+	if err != nil || g.EntryVersion != nil || g.KnownFeatures != nil || g.LogEntryVersion != nil || g.LogFeatures != nil ||
+		g.PendingChanges != nil || g.PeerSecretDigests != nil || g.Progress[0].EntryVersion != nil || g.Progress[0].KnownFeatures != nil {
+		t.Fatalf("%+v %v", g, err)
+	}
+	g, err = parse(b("pending_changes"), list(), b("peer_secret_digests"), list())
+	if err != nil || g.PendingChanges == nil || len(g.PendingChanges) != 0 || g.PeerSecretDigests == nil || len(g.PeerSecretDigests) != 0 {
+		t.Fatalf("%+v %v", g, err)
+	}
+
+	one, seven, all := uint64(1), uint64(7), uint64(math.MaxUint64)
+	g, err = parse(b("entry_version"), number("1"), b("known_features"), most, b("log_entry_version"), number("1"), b("log_features"), number("7"), b("later"), null,
+		b("progress"), list(progress(b("entry_version"), number("1"), b("known_features"), number("7")), progress(b("entry_version"), null, b("known_features"), null)),
+		b("peer_secret_digests"), list(b("first"), b("second")),
+		b("pending_changes"), list(
+			change("replace", "joint", with(b("successor_id"), b("c"), b("successor_identity"), b(fresh), b("from_configuration"), number("7"))...),
+			change("remove", "proposed", with(b("from_configuration"), null)...),
+			change("add", "later_state", with(b("from_configuration"), most)...),
+			change("later_kind", "later_state", b("member_id"), b("c"), b("identity"), number("4"), b("from_configuration"), b("x")),
+			change("later_kind", "proposed")))
+	if err != nil || !reflect.DeepEqual([]*uint64{g.EntryVersion, g.KnownFeatures, g.LogEntryVersion, g.LogFeatures}, []*uint64{&one, &all, &one, &seven}) ||
+		!reflect.DeepEqual([]*uint64{g.Progress[0].EntryVersion, g.Progress[0].KnownFeatures, g.Progress[1].EntryVersion, g.Progress[1].KnownFeatures}, []*uint64{&one, &seven, nil, nil}) ||
+		!slices.Equal(g.PeerSecretDigests, []string{"first", "second"}) ||
+		!reflect.DeepEqual(g.PendingChanges, []ReplicationChange{
+			{Kind: "replace", State: "joint", MemberID: "c", Identity: old, SuccessorID: "c", SuccessorIdentity: fresh, FromConfiguration: &seven},
+			{Kind: "remove", State: "proposed", MemberID: "c", Identity: old},
+			{Kind: "add", State: "later_state", MemberID: "c", Identity: old, FromConfiguration: &all},
+			{Kind: "later_kind", State: "later_state", MemberID: "c"},
+			{Kind: "later_kind", State: "proposed"},
+		}) {
+		t.Fatalf("%+v %v", g, err)
+	}
+
+	for name, bad := range map[string][]Value{
+		"negative version":            {b("entry_version"), number("-1")},
+		"features as text":            {b("log_features"), b("7")},
+		"version of a member":         {b("progress"), list(progress(b("entry_version"), b("1")))},
+		"changes as a map":            {b("pending_changes"), foundationMap()},
+		"change without a kind":       {b("pending_changes"), list(foundationMap(b("state"), b("joint")))},
+		"change without a state":      {b("pending_changes"), list(foundationMap(b("kind"), b("later_kind")))},
+		"removal of nobody":           {b("pending_changes"), list(change("remove", "proposed"))},
+		"replacement by nobody":       {b("pending_changes"), list(change("replace", "joint", member...))},
+		"configuration index as text": {b("pending_changes"), list(change("remove", "proposed", with(b("from_configuration"), b("7"))...))},
+		"digests as text":             {b("peer_secret_digests"), b("first")},
+		"digest that is not a string": {b("peer_secret_digests"), list(number("1"))},
+	} {
+		if _, err := parse(bad...); err == nil {
+			t.Error("accepted", name)
+		}
+	}
+}
+
 func TestReplicationGroupMemberSets(t *testing.T) {
 	b := foundationBulk
 	fence := Value{Kind: KindBool, Bool: true}
