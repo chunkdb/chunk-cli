@@ -22,20 +22,46 @@ type groupRoute struct {
 	term     uint64
 	leader   string
 	stale    bool
-	// accepted tells that a member has taken this login. refused holds the
-	// addresses that refused it, and since when.
-	accepted bool
+	// accepted holds the addresses of members that took the login, and refused
+	// those of servers that did not.
+	accepted map[string]bool
 	refused  map[string]loginRefusal
 }
 
 type loginRefusal struct {
-	at  time.Time
-	err error
+	at   time.Time
+	term uint64 // The highest term known then.
+	err  error
 }
 
-// refusalMemory is how long no login goes to an address that refused one. A
-// server bans an address that fails too often.
+// refusalMemory is how long a refused login does not go to the same address
+// again. A server bans an address that fails too often. A member that has joined
+// meanwhile and leads is asked before that.
 const refusalMemory = 10 * time.Second
+
+func (r *groupRoute) refuse(address string, err error) {
+	if r.refused == nil {
+		r.refused = make(map[string]loginRefusal)
+	}
+	r.refused[address] = loginRefusal{time.Now(), r.term, err}
+	if withoutUsers(err) {
+		delete(r.accepted, address) // It has a new directory.
+	}
+}
+
+// accept remembers a member that has the users of the group. A server that
+// waits or joins can only take a user of its own.
+func (r *groupRoute) accept(address string, g *chunkclient.ReplicationGroup) bool {
+	delete(r.refused, address)
+	if g.State != "bootstrapped" || g.Role == "joining" {
+		return false
+	}
+	if r.accepted == nil {
+		r.accepted = make(map[string]bool)
+	}
+	r.accepted[address] = true
+	return true
+}
 
 // loginRefused reports that this server does not take the user and password. A
 // member that joins knows no users yet. Some builds of the server answer the
@@ -126,16 +152,18 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 	// identities. named holds the names of members that are still in the group.
 	seen, named := make(map[string]bool), make(map[string]bool)
 	// If every server that can be reached refuses the login, the user or the
-	// password is wrong. A login that worked before can still work on a server
-	// that is away now.
-	proven := t.group.accepted
-	var refusal, banned error
+	// password is wrong. A login that worked before can still work on a member
+	// that is away now, unless one that took it refuses it now.
+	proven := len(t.group.accepted) != 0
+	var changed, refusal, banned error
 	known, undecided := false, false
 	for i := 0; i <= len(t.endpoints); i++ {
 		var endpoint chunkuri.Parsed
 		if i == len(t.endpoints) {
 			var ok bool
-			endpoint, ok = t.hintedEndpoint(hint, seen, named)
+			if endpoint, ok = t.hintedEndpoint(hint, seen, named); !ok {
+				endpoint, ok = t.promotedEndpoint(hint)
+			}
 			if !ok {
 				break
 			}
@@ -145,11 +173,16 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 		address := strings.ToLower(endpoint.Address())
 		refuse := func(err error) {
 			failures = append(failures, endpoint.Address()+": "+err.Error())
-			if refusal == nil && !withoutUsers(err) {
-				refusal = fmt.Errorf("discover group at %s: %w", endpoint.Address(), err)
+			if withoutUsers(err) {
+				return
+			}
+			err = fmt.Errorf("discover group at %s: %w", endpoint.Address(), err)
+			refusal = cmp.Or(refusal, err)
+			if t.group.accepted[address] {
+				changed = cmp.Or(changed, err)
 			}
 		}
-		if earlier, found := t.group.refused[address]; found && time.Since(earlier.at) < refusalMemory {
+		if earlier, found := t.group.refused[address]; found && i < len(t.endpoints) && time.Since(earlier.at) < refusalMemory {
 			refuse(earlier.err)
 			continue
 		}
@@ -165,10 +198,7 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 		if err != nil {
 			switch {
 			case loginRefused(err):
-				if t.group.refused == nil {
-					t.group.refused = make(map[string]loginRefusal)
-				}
-				t.group.refused[address] = loginRefusal{time.Now(), err}
+				t.group.refuse(address, err)
 				refuse(err)
 				continue
 			case HasServerReason(err, "RATE_LIMITED", "auth_ban"):
@@ -186,14 +216,15 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 			failures = append(failures, endpoint.Address()+": "+err.Error())
 			continue
 		}
-		known, t.group.accepted = true, true
-		delete(t.group.refused, address)
 		info := client.Info()
 		if !info.Supports("quorum_failover") || info.Replication == nil || info.Replication.Group == nil {
 			_ = client.Close()
 			return nil, PrimaryLocation{}, fmt.Errorf("%s: missing managed replication HELLO", endpoint.Address())
 		}
 		g := info.Replication.Group
+		if t.group.accept(address, g) {
+			known = true
+		}
 		if g.State != "bootstrapped" {
 			// It must not hide the members behind the other seeds.
 			failures = append(failures, fmt.Sprintf("%s: in no group yet, state=%s reason=%s", endpoint.Address(), g.State, g.Reason))
@@ -252,15 +283,16 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 		waiting = nil
 		return client, location, nil
 	}
-	if !known && !undecided {
-		if err := cmp.Or(refusal, banned); err != nil {
-			return nil, PrimaryLocation{}, err
-		}
+	if proven {
+		refusal = nil // It can come from a server that has never known the user.
+	}
+	if err := cmp.Or(refusal, banned); selected == nil && !known && (changed != nil || err != nil && !undecided) {
+		return nil, PrimaryLocation{}, cmp.Or(changed, err)
 	}
 	if selected == nil || location.Term < t.group.term {
 		failure := &DiscoveryError{message: fmt.Sprintf("no serving replication leader in term %d (%s)", t.group.term, strings.Join(failures, "; "))}
-		if !known && !proven {
-			failure.refusal = refusal // The final error is about the login if nobody accepts it.
+		if !known {
+			failure.refusal = cmp.Or(refusal, banned) // The final error is about the login if nobody accepts it.
 		}
 		return nil, PrimaryLocation{}, failure
 	}
@@ -296,6 +328,23 @@ func (t Target) hintedEndpoint(hint *chunkclient.ReplicationGroup, seen, named m
 		}
 	}
 	return endpoint, true
+}
+
+// promotedEndpoint returns the seed of a member that refused the login a short
+// time ago and leads now. It has joined the group meanwhile, and has its users.
+func (t Target) promotedEndpoint(hint *chunkclient.ReplicationGroup) (chunkuri.Parsed, bool) {
+	if hint == nil || hint.Role == "removed" || hint.Term != t.group.term {
+		return chunkuri.Parsed{}, false
+	}
+	for _, seed := range t.endpoints {
+		leader := seed
+		leader.Host, leader.Port = hint.LeaderEndpoint.Host, hint.LeaderEndpoint.Port
+		refusal, found := t.group.refused[strings.ToLower(seed.Address())]
+		if found && strings.EqualFold(seed.Address(), leader.Address()) && hint.Term > refusal.term {
+			return seed, true
+		}
+	}
+	return chunkuri.Parsed{}, false
 }
 
 func compareText(a, b chunkclient.Value, field string) int {

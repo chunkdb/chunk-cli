@@ -96,6 +96,9 @@ func (g *Group) hello(member string) string {
 		role = "leader"
 	}
 	reply := GroupHello(member, role, g.leader, g.term).Reply
+	if uri, found := g.uris[g.leader]; found {
+		reply = strings.Replace(reply, Bulk("chunks://"+g.leader+".example:4242/"), Bulk("chunks://"+Endpoint(uri)+"/"), 1)
+	}
 	list := fmt.Sprintf("*%d\r\n", 2+len(g.Features))
 	for _, feature := range g.Features {
 		list += Bulk(feature)

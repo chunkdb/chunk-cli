@@ -139,16 +139,16 @@ func TestManagedLoginRefusedAfterReconnect(t *testing.T) {
 	}
 	// The old leader comes back with an empty directory.
 	group.Lead("b")
-	group.change(map[string]string{"a": loginRefused, "c": loginRefused})
+	group.change(map[string]string{"a": withoutUsers, "c": loginRefused})
 	if err := open(t, target, 0); err != nil {
 		t.Fatal(err)
 	}
 	// The member that took this login is away. That says nothing about the
 	// password, so the search goes on and asks nobody again who has refused.
-	group.change(map[string]string{"a": loginRefused, "b": loginDropped, "c": loginRefused})
+	group.change(map[string]string{"a": withoutUsers, "b": loginDropped, "c": loginRefused})
 	err := open(t, target, 0)
 	var unavailable *connect.DiscoveryError
-	if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "invalid user or password") {
+	if !errors.As(err, &unavailable) || errors.Is(err, chunkclient.ErrAuthFailed) || !strings.Contains(err.Error(), "invalid user or password") {
 		t.Fatal(err)
 	}
 	if asked := group.change(nil); asked["b"] < 2 || asked["a"] != 0 || asked["c"] != 0 {
@@ -161,6 +161,76 @@ func TestManagedLoginRefusedAfterReconnect(t *testing.T) {
 	}
 	if asked := group.change(nil); asked["b"] != 1 {
 		t.Fatal(asked)
+	}
+}
+
+// A member that took the login refuses it now, so the password has changed. It
+// is told at once, also while another member is down.
+func TestManagedPasswordChangedWhileAMemberIsDown(t *testing.T) {
+	group := serveLogins(t, nil)
+	target := group.target(t, "a", "b")
+	if err := open(t, target, 0); err != nil {
+		t.Fatal(err)
+	}
+	group.change(map[string]string{"a": loginRefused, "b": loginDropped})
+	for range 20 {
+		var unavailable *connect.DiscoveryError
+		if err := open(t, target, time.Minute); !errors.Is(err, chunkclient.ErrAuthFailed) || errors.As(err, &unavailable) {
+			t.Fatal(err)
+		}
+	}
+	if asked := group.change(nil); asked["a"] != 1 || asked["b"] != 20 {
+		t.Fatal(asked)
+	}
+}
+
+// A server that waits or joins can take a user of its own, for example the
+// first administrator. That says nothing about the members.
+func TestManagedLoginAtAServerWithoutTheGroup(t *testing.T) {
+	waiting := testwire.GroupHello("c", "follower", "a", 1).Reply
+	waiting = strings.Replace(waiting, testwire.Bulk("bootstrapped"), testwire.Bulk("waiting"), 1)
+	for name, hello := range map[string]string{"waiting": waiting, "joining": testwire.GroupHello("c", "joining", "a", 1).Reply} {
+		group := serveLogins(t, map[string]string{"a": loginRefused, "b": loginDropped, "c": hello})
+		var unavailable *connect.DiscoveryError
+		if err := open(t, group.target(t, "c", "a", "b"), time.Minute); !errors.Is(err, chunkclient.ErrAuthFailed) || errors.As(err, &unavailable) {
+			t.Fatal(name, err)
+		}
+		if asked := group.change(nil); asked["a"] != 1 {
+			t.Fatal(name, asked)
+		}
+	}
+}
+
+// A member that has joined and leads meanwhile is asked again at once.
+func TestManagedLoginAtAPromotedMember(t *testing.T) {
+	group := serveLogins(t, map[string]string{"b": withoutUsers})
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		target := group.target(t, order...)
+		if err := open(t, target, 0); err != nil {
+			t.Fatal(err)
+		}
+		group.change(nil)
+		group.Lead("b")
+		client, location, err := target.Open(t.Context(), chunkclient.Login{})
+		if err != nil || location.Identity != testwire.MemberIdentity("b") {
+			t.Fatal(location, err)
+		}
+		client.Close()
+		group.Lead("a")
+		if asked := group.change(map[string]string{"b": withoutUsers}); asked["b"] != 1 {
+			t.Fatal(asked)
+		}
+	}
+}
+
+func TestManagedLoginBannedByAll(t *testing.T) {
+	for name, reply := range map[string]map[string]string{
+		"all": {"a": loginBanned, "b": loginBanned}, "all that answer": {"a": loginBanned, "b": loginDropped},
+	} {
+		group := serveLogins(t, reply)
+		if err := open(t, group.target(t, "a", "b"), 0); !connect.HasServerReason(err, "RATE_LIMITED", "auth_ban") {
+			t.Fatal(name, err)
+		}
 	}
 }
 
