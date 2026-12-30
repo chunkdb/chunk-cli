@@ -191,7 +191,28 @@ chunk-cli --uri "$CHUNKDB_URI" watch world --slot workers --member worker_b --ac
 
 Use member watches or manual watches on a slot at any one time. `--member` excludes `--partition`, `--after` and `--takeover`. The start event includes the assigned `partitions` and an opaque `generation` that the CLI sends with every ACK. On `rebalance`, the CLI prints the lowest saved position of its previous partitions and rejoins with the same name and timeout. The new start event shows the new assignment. `--no-reconnect` exits at rebalance. Unacknowledged changes may replay.
 
-After a transport loss, the server can reserve the member name until its timeout. If you get `SLOT_BUSY reason=member_busy`, wait for the reservation to expire before starting that member again. See [member groups](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/member-groups.md).
+After a transport loss, the server can reserve the member name until its timeout. Without `--managed`, if you get `SLOT_BUSY reason=member_busy`, wait for the reservation to expire before starting that member again. See [member groups](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/feed/member-groups.md).
+
+## Follow the leader of a group
+
+In a [managed replication group](CONNECTION.md#managed-replication-groups) every member keeps the slot, and the leader delivers it. With `--managed`, a slot watch moves to the next leader by itself after a failover, a transfer of the leadership or a lost connection.
+
+```sh
+chunk-cli --uri "$GROUP_URI" --managed watch world --slot consumer
+```
+
+```text
+start 0123456789abcdef0123456789abcdef:41
+change revision 42 time_ms 1767225600000 user admin
+  block 0 0: (absent) -> {id = 7}
+start 0123456789abcdef0123456789abcdef:42
+resumed 0123456789abcdef0123456789abcdef:42 at member b, later changes can come again
+```
+
+- The watch goes on after the last ACK that the group has saved. After a `resumed` line, changes that were printed but not acknowledged are printed again. No change is left out. With `--json` the line is `{"type":"resumed","position":{...},"member_id":"b"}`.
+- An ACK on its way to the old leader can be lost. The watch does not print its changes again and sends the ACK to the new leader. A slot member prints them again, because its partitions can be others now.
+- Once attached, the watch looks for a leader for up to 30 seconds, and a slot member for one ACK timeout longer, because a leader keeps the place of a lost member for that long. Then it exits with the last error. `--no-reconnect` exits at once.
+- It never takes the slot over from another consumer. If another consumer moved the slot ahead, or the table is another one now, the watch exits. Rebuild your copy then.
 
 ## Replace the watched areas
 

@@ -35,6 +35,8 @@ type Repeat struct {
 	// Settles reports an error that also answers what happened to the
 	// first request.
 	Settles func(error) bool
+	// WithoutID marks a request that is safe to repeat without an ID.
+	WithoutID bool
 }
 
 // deadline keeps repeats well inside the time the server remembers an ID.
@@ -80,7 +82,7 @@ func (t Target) RepeatByID(ctx context.Context, login chunkclient.Login, r Repea
 			_ = client.Close()
 			return r.unresolved(errors.New("another primary serves the table now, and it does not know the ID"))
 		}
-		if !client.Info().Supports("request_ids") {
+		if !r.WithoutID && !client.Info().Supports("request_ids") {
 			_ = client.Close()
 			return r.unresolved(errors.New("the server no longer reports request_ids"))
 		}
@@ -98,7 +100,7 @@ func (t Target) RepeatByID(ctx context.Context, login chunkclient.Login, r Repea
 // repeatable reports errors that say nothing about the first request and can
 // pass: the repeat was not admitted, waited too long or got lost itself.
 func repeatable(err error) bool {
-	if UnknownOutcome(err) || TransportFailure(err) || IsLeaderRefusal(err) ||
+	if UnknownOutcome(err) || TransportFailure(err) || IsLeaderRefusal(err) || HasServerReason(err, "INVALID_ARGUMENT", "membership_pending") ||
 		HasServerReason(err, "INTERNAL", "transaction_recovery") ||
 		HasServerReason(err, "INVALID_ARGUMENT", "id_transcript") {
 		return true
@@ -111,7 +113,11 @@ func repeatable(err error) bool {
 // unresolved keeps the code and exit status of the first error. The outcome
 // stays unknown whatever the last repeat reported.
 func (r Repeat) unresolved(last error) error {
-	note := fmt.Sprintf("the outcome is still unknown after repeating with the same ID: %v", last)
+	again := "with the same ID"
+	if r.WithoutID {
+		again = "the change"
+	}
+	note := fmt.Sprintf("the outcome is still unknown after repeating %s: %v", again, last)
 	var server *chunkclient.ServerError
 	if errors.As(r.Cause, &server) {
 		failure := *server
@@ -124,12 +130,31 @@ func (r Repeat) unresolved(last error) error {
 // RequestByID is Request for a write with an ID. When the outcome is unknown
 // it repeats the same request for up to limit.
 func (s *Session) RequestByID(limit time.Duration, send func(*chunkclient.Client) error) error {
-	repeat := Repeat{Started: time.Now(), For: limit, Settles: refusedWrite}
+	return s.requestAgain(Repeat{For: limit, Settles: refusedWrite}, send)
+}
+
+// RequestChange is Request for a change of a group that does nothing twice: it
+// names the configuration, or the member that shall lead. When the outcome is
+// unknown it repeats the change for up to limit.
+func (s *Session) RequestChange(limit time.Duration, send func(*chunkclient.Client) error) error {
+	return s.requestAgain(Repeat{For: limit, Settles: refusedChange, WithoutID: true}, send)
+}
+
+// refusedChange recognizes answers that tell where the group is now. A change
+// that is still on its way does not.
+func refusedChange(err error) bool {
+	var server *chunkclient.ServerError
+	return errors.As(err, &server) && server.Code == "INVALID_ARGUMENT" && !IsLeaderRefusal(err) &&
+		server.Keys["reason"] != "membership_pending"
+}
+
+func (s *Session) requestAgain(repeat Repeat, send func(*chunkclient.Client) error) error {
+	repeat.Started = time.Now()
 	err := s.Request(send)
 	if !UnknownOutcome(err) {
 		return err
 	}
-	if info := s.Info(); info != nil {
+	if info := s.Info(); info != nil && !repeat.WithoutID {
 		repeat.Window = info.Limits["request_id_window_ms"]
 	}
 	repeat.Origin, repeat.Cause = s.Location, err

@@ -37,6 +37,10 @@ func (setup *watchSetup) verifyStart(ctx context.Context, watch Options, info *c
 				prior = slotClaim{}
 			}
 		}
+		if watch.moves && watch.delivered.Epoch != "" && !sameEpoch && setup.attached {
+			// Without AFTER the server sends no resync for the other table.
+			return fmt.Errorf("WATCH: slot %s belongs to another table now, epoch %s instead of %s, rebuild consumer state", watch.slot, start.Epoch, watch.delivered.Epoch)
+		}
 		if prior.start.Epoch != "" && prior.start.Epoch != start.Epoch {
 			return fmt.Errorf("WATCH: slot %s moved from epoch %s to %s before the first event, rebuild consumer state", watch.slot, prior.start.Epoch, start.Epoch)
 		}

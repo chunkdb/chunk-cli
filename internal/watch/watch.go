@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 	"github.com/chunkdb/chunk-cli/v2/internal/connect"
@@ -32,7 +33,15 @@ func renameWatchColumns(statement string, from []string, schema *chunkclient.Sch
 	return strings.Replace(statement, clause, " COLUMNS "+strings.Join(names, ", "), 1), names, nil
 }
 
+// slotMoveLimit is how long a slot watch looks for a leader that delivers the
+// slot. An election takes one to two seconds.
+var slotMoveLimit = 30 * time.Second
+
+// steadyWatch is how long a connection lasts that did not fail at once.
+const steadyWatch = time.Minute
+
 type watchSetup struct {
+	attached   bool // A slot was attached before, so the next attach is a move.
 	dial       func() (*chunkclient.Client, error)
 	lookup     func(*chunkclient.Client, bool) (*chunkclient.Schema, error)
 	schemas    map[watchSchemaKey][]chunkclient.Column
@@ -150,12 +159,17 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	position := watch.after
 	watch.delivered = &position
 	watch.stderr = term.Out
+	watch.moves = opts.Managed && watch.slot != ""
+	if watch.moves && watch.member == "" {
+		watch.acked = new(uint64)
+	}
+	var giveUp time.Time
 	reconnecting := false
 	named := watch.columns
 	var failedSlot error
 	var failedPrimary connect.PrimaryLocation
 	for attempt := 0; ; attempt++ {
-		before := position
+		before, began := position, time.Now()
 		err = nil
 		var stream *chunkclient.Client
 		if target.Routed() {
@@ -217,8 +231,10 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			cut := watch.areas.cut
 			return fmt.Errorf("WATCH AREA: disconnected before covering %s:%d, rebuild the affected areas: %w", cut.Epoch, cut.Revision, err)
 		}
-		slotFailed := (primary.Epoch != "" || primary.Identity != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
-		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target) {
+		// The slot is known to be there, so a leader that delivers it will come.
+		moving := watch.moves && setup.attached
+		slotFailed := !moving && (primary.Epoch != "" || primary.Identity != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
+		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target) && !(moving && slotCanMove(err)) {
 			return err
 		}
 		if slotFailed {
@@ -227,6 +243,22 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		reconnecting = true
 		if position != before {
 			attempt = 0
+		}
+		if moving {
+			// The same leader keeps the place of a lost member for one ACK
+			// timeout, and an election takes longer than a few attempts.
+			if attempt == 0 || giveUp.IsZero() || time.Since(began) > steadyWatch {
+				attempt, giveUp = 0, time.Now().Add(slotMoveLimit+watch.memberReservation())
+			}
+			if time.Now().After(giveUp) {
+				return fmt.Errorf("watch found no leader that delivers slot %s: %w", watch.slot, err)
+			}
+			// The next leader knows what was acknowledged.
+			watch.statement = withoutAfter(watch.statement)
+			if connect.SlotRetryPause(ctx, attempt, err) != nil {
+				return nil
+			}
+			continue
 		}
 		if attempt >= connect.MaxRetries {
 			if failedSlot != nil {
@@ -273,6 +305,48 @@ func watchCanReconnect(err error, target connect.Target) bool {
 		(errors.As(lost.error, &unavailable) || connect.HasServerReason(lost.error, "INTERNAL", "watch_feed_failed"))
 }
 
+// slotCanMove reports an answer to WATCH SLOT, or the end of one, that another
+// leader or a later attempt can change.
+func slotCanMove(err error) bool {
+	var lost *watchConnectionError
+	var server *chunkclient.ServerError
+	if !errors.As(err, &lost) || !errors.As(lost.error, &server) {
+		return false
+	}
+	reason := server.Keys["reason"]
+	switch server.Code {
+	case "INTERNAL":
+		return reason == "slot_watch_failed"
+	case "OUTCOME_UNKNOWN":
+		// The first owner of a slot is an entry of the log. Asking again for
+		// the same watch changes nothing else.
+		return server.Keys["stage"] == "replication_quorum"
+	case "SLOT_BUSY":
+		// The server can still hold the claim of the lost connection.
+		return reason == "slot_attached" || reason == "takeover_pending" || reason == "member_busy" || reason == "group_full"
+	}
+	return server.RetryClass() == "backoff"
+}
+
+func (watch Options) memberReservation() time.Duration {
+	if watch.member == "" {
+		return 0
+	}
+	return watch.ackTimeout
+}
+
+func withoutAfter(statement string) string {
+	words := strings.Fields(statement)
+	for i, word := range words {
+		if word == "AFTER" && i+2 < len(words) {
+			if _, err := ParsePosition(words[i+1] + ":" + words[i+2]); err == nil {
+				return strings.Join(append(words[:i], words[i+3:]...), " ")
+			}
+		}
+	}
+	return statement
+}
+
 func resumeWatchStatement(statement string, position Position) string {
 	words := strings.Fields(statement)
 	for i, word := range words {
@@ -302,6 +376,12 @@ func (setup *watchSetup) runWatchConnection(ctx context.Context, watch Options, 
 		if err != nil {
 			return err
 		}
+		if watch.moves && setup.attached && !rejoining {
+			if err := printResumed(stdout, position, stream.Info(), watch.json); err != nil {
+				return err
+			}
+		}
+		setup.attached = true
 		if watch.rebuildCatalog {
 			if err := printCatalogPosition(stdout, "resync", position, watch.json); err != nil {
 				return err
@@ -380,9 +460,31 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 		if err := stream.AckWatch(lastRevision); err != nil {
 			return fmt.Errorf("ACK: %w", err)
 		}
+		if watch.acked != nil {
+			*watch.acked = max(*watch.acked, lastRevision)
+		}
 		sentACKs++
 		pending = 0
 		return nil
+	}
+	// A leader that has lost the last ACK sends its changes again.
+	repeated := func(push chunkclient.Value) (bool, error) {
+		if watch.acked == nil || len(push.Items) < 3 {
+			return false, nil
+		}
+		kind := string(push.Items[0].Bulk)
+		revision, err := push.Items[2].Uint64()
+		if err != nil || kind != "change" && kind != "chunks" {
+			return false, nil
+		}
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		if revision > *watch.acked || ending {
+			return false, nil
+		}
+		lastRevision = revision
+		pending++
+		return true, ackPending()
 	}
 	go func() {
 	controls:
@@ -533,6 +635,11 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 			}
 			continue
 		}
+		if skip, err := repeated(push); err != nil {
+			return &watchConnectionError{err}
+		} else if skip {
+			continue
+		}
 		show := func() error { return printWatchEvent(stdout, push, watch.json, schemas, fetch, metadata) }
 		if watch.catalog {
 			show = func() error { return printCatalogEvent(stdout, push, watch.json) }
@@ -556,7 +663,14 @@ func consumeWatch(ctx context.Context, watch Options, stream watchStream, stdout
 				advanceCatalogPosition(watch.delivered, push)
 			} else if kind == "change" || kind == "chunks" || kind == "progress" || kind == "resync" {
 				revision, _ := push.Items[2].Uint64()
-				*watch.delivered = Position{Epoch: string(push.Items[1].Bulk), Revision: revision}
+				next := Position{Epoch: string(push.Items[1].Bulk), Revision: revision}
+				if watch.moves && kind == "resync" && watch.acked != nil {
+					*watch.acked = 0 // The slot repeats it until a later revision is acknowledged.
+				}
+				// A repeated change does not take back what was printed.
+				if !watch.moves || kind == "resync" || next.Epoch != watch.delivered.Epoch || next.Revision > watch.delivered.Revision {
+					*watch.delivered = next
+				}
 				if watch.areas != nil && (kind == "resync" || watch.areas.coveredBy(*watch.delivered)) {
 					watch.areas.cut = Position{}
 				}

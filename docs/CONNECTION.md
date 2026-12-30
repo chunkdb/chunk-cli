@@ -91,19 +91,46 @@ chunk-cli --uri "$GROUP_URI" --managed watch world
 ```
 
 The result includes the members from `SHOW REPLICATION GROUP`, the write and election fences, and the reported `term`, `leader_id` and `leader_endpoint` when available. If the seeds know different member lists, `group` prints the one with the highest `configuration_index`.
-In `voters`, `incoming_voters` and `learners`, `role` is the member's own report for that term or `unknown` if unavailable. During a replacement two entries can share a `member_id`, so tell them apart by `identity`.
+In `voters`, `incoming_voters`, `learners` and `joining`, `role` is the member's own report for that term or `unknown` if unavailable. During a replacement two entries can share a `member_id`, so tell them apart by `identity`.
+A seed that still waits for its group does not hide the others. If no seed is a member, `group` prints that server with its `reason` and `detail`.
 
 `--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
 The CLI checks the group ID and genesis across logins. The members can change under an open shell or watch. A seed that the group has removed reports the role `removed`, and the CLI does not take its term as the term of the group. Take such an address out of your seeds. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
-If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. With [`--retry-id`](TRANSACTIONS.md#request-ids), the search before a request with an ID is sent goes on for up to that time. Ctrl-C interrupts these waits.
+If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. With [`--retry-id`](TRANSACTIONS.md#request-ids), the search before a request with an ID or a [group command](#change-a-group) is sent goes on for up to that time. Ctrl-C interrupts these waits.
 An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`. To see your own writes there, use [`--after-position`](#read-after-a-write).
 `IF VERSION` works with `--managed` because members of a group share table epochs and versions.
 
-On servers that accept membership changes, an administrator can add a provisioned learner with `chunk-cli --uri "$GROUP_URI" --managed "ALTER REPLICATION GROUP ADD MEMBER 'd'"`. A committed change prints `OK`.
+### Change a group
+
+These commands need ADMIN on `*`. The CLI finds the leader by itself.
+
+```sh
+chunk-cli --uri "$GROUP_URI" group transfer --to b
+chunk-cli --uri "$GROUP_URI" --retry-id 30s group replace a --with d --at-configuration 1841
+```
+
+```text
+member b leads in term 5 at chunks://b.example:4242/
+member d has the vote of a, and a is out of the group
+```
+
+| Command | Effect |
+|---|---|
+| `group add <member>` | Gives a learner a vote. |
+| `group remove <member>` | Takes a voter or a learner out for good. |
+| `group replace <member> --with <member>` | Moves the vote to a learner that has caught up. |
+| `group replace <member>` | Admits the new server that waits under the same member ID. It takes the vote once it has a copy of the data. |
+| `group transfer [--to <member>]` | Lets another voter lead. Without `--to` the leader chooses. |
+
+`--at-configuration <index>` makes a change only while this is the `configuration_index` that `group` prints. Otherwise the leader refuses it with `configuration_changed`. `--json` prints the change or, for a transfer, `leader_id`, `leader_endpoint` and `term`.
+
+A refusal prints the `reason` of the server and what to do, and exits 1. An unknown outcome exits 5. Run `group` then to see what the group did. With `--retry-id <duration>` the CLI repeats the command itself, but only if it does nothing twice: a change with `--at-configuration`, or a transfer with `--to`. It never repeats a transfer without `--to` on another leader, because that would move the leadership again.
+
+Both forms of `replace` and the errors are explained in [Replace a lost member](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/replication-group.md#replace-a-lost-member).
 
 ### Refused and uncertain writes
 
-With `--managed`, the CLI treats these replies differently:
+With `--managed`, writes and all changes of tables, indexes, slots, users, features and members go to the leader. The CLI treats these replies differently:
 
 | Reply | What the CLI does |
 |---|---|
@@ -119,14 +146,17 @@ See [Watch reconnection](#watch-reconnection) for stream positions and `--no-rec
 
 ### One member's view
 
-`chunk-cli --json hello` at one address can report `replication.role` as `unknown` on a managed server. Check `replication.group` for bootstrap state, write and election fences, and the member identity and election role when available.
+`chunk-cli --json hello` at one address can report `replication.role` as `unknown` on a managed server. Check `replication.group` for its state, write and election fences, and the member identity and election role when available.
 Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or ADMIN on `*`.
 
 - `standalone` reports only the state.
-- `bootstrap_required` includes the fences and an empty voter list.
-- `bootstrapped` includes the fences, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. Members with learners or election state also list `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
+- `waiting` and `joining` are servers that look for their group, or that a group admits. `reason` and `detail` say what they wait for. They refuse other statements.
+- `bootstrapped` is a member. It includes the fences, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. A member also lists `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
+- `role` is `leader`, `follower`, `candidate`, `learner`, `joining`, `removed` or `fenced`. A `joining` member still copies its first directory and serves no data.
 - Each member entry has `member_id`, `identity` and `endpoint`. A member that takes the vote of another one also has `replaces` with the identity of that voter.
-- `mode` is `synchronous` when the leader also takes writes to tables, and `membership` otherwise. A synchronous member adds `durable_index`, `applied_durable_index` and, on the leader, `progress` and `failures_tolerated`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop.
+- `durable_index` and `applied_durable_index` are the synced ends of the log and of the tables. The leader adds `progress`, `failures_tolerated` and `joining`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop. `joining` lists the servers that wait to replace the member with the same ID.
+
+The CLI prints states, roles and fields that it does not know as they are, and sends no statement to such a server.
 
 ## Read after a write
 
@@ -240,8 +270,9 @@ See [Commands](COMMANDS.md) for all options.
 `watch` reconnects after a transport failure using the same login, TLS settings, filters, slot and partition selection.
 With `--managed`, table, replication and catalog watches rediscover the leader on each attach and after a leadership refusal.
 Table routing rediscovers the table's primary on each attach. Both modes reconnect after a terminal `INTERNAL reason=watch_feed_failed` reply.
-A slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address, table epoch, group member or election term. If discovery finds the same primary, the watch exits with the original error.
-For ordinary and manual slot watches, it resumes `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
+With `--managed`, a slot watch that was attached once [follows the leader](FEED.md#follow-the-leader-of-a-group) from the saved position of the slot, with the limits described there.
+With table routing, a slot watch that receives `INTERNAL reason=slot_watch_failed` reattaches only if discovery reports a different primary address or table epoch. If discovery finds the same primary, the watch exits with the original error.
+Ordinary watches, and manual slot watches without `--managed`, resume `AFTER` the last completely printed change, chunk event, progress frontier or resync position.
 Until then, it keeps the requested `--after`. Without that option, an ordinary watch retains its initial start, while a slot watch reopens from the server's saved position so it can still receive a pending resync.
 The CLI stops if a manual slot has moved ahead of your checkpoint in the same epoch, if another consumer advanced it or its epoch or partition count changed before the first event, or if a disconnect leaves a gap at an area replacement. Rebuild your copy before resuming.
 Projected watches and checks of multiple partition positions can briefly need a second connection to the same endpoint. See [Feed](FEED.md).
@@ -252,11 +283,11 @@ Slot group members rejoin using the server's saved partition positions and recei
 An incomplete frame or failed output write never advances the position.
 Each successful attachment prints another `start` event.
 
-Five consecutive reconnect attempts use delays of 25, 50, 100, 200 and 400 milliseconds.
+Except for such a slot watch, five consecutive reconnect attempts use delays of 25, 50, 100, 200 and 400 milliseconds.
 Printing a new frontier resets this limit.
 `watch <table> --no-reconnect` stops after the first loss.
 Discovery and schema lookup preserve `--takeover`. Once the first WATCH is handed to the connection, further attempts omit `TAKEOVER`.
-`SLOT_BUSY` and `SLOT_LOST` end the watch with the server's error.
+`SLOT_LOST` ends the watch with the server's error. So does `SLOT_BUSY`, except when a slot watch moves in a managed group.
 Refused area replacements and admission limits on ACKs are reported on stderr while the stream continues. A missing slot, malformed frame or output error stops the watch.
 Ctrl-C interrupts reconnection waits and closes an active watch with its final ACK and UNWATCH.
 

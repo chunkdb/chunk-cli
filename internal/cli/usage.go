@@ -18,7 +18,11 @@ Usage:
   chunk-cli [options] migrate <file>
   chunk-cli [options] migrations
   chunk-cli [options] hello
-  chunk-cli [options] group
+  chunk-cli [options] group [show]
+  chunk-cli [options] group add <member> [--at-configuration <index>]
+  chunk-cli [options] group remove <member> [--at-configuration <index>]
+  chunk-cli [options] group replace <member> [--with <member>] [--at-configuration <index>]
+  chunk-cli [options] group transfer [--to <member>]
   chunk-cli version | help
 
 Options:
@@ -48,7 +52,9 @@ Options:
                             a transaction file or SHOW COMMIT (1 to 64 bytes)
   --retry-id <duration>     repeat a request with an ID for this long when its
                             outcome is unknown (default: never); with --managed
-                            also the time to find a leader before it is sent
+                            also the time to find a leader before it is sent.
+                            A group command needs no ID: it is repeated with
+                            --at-configuration or --to
   --after-position <position>
                             run a read or a transaction file once the server has
                             everything up to this position
@@ -84,6 +90,14 @@ Watch options:
   --json                    one JSON object per event
   --no-reconnect            stop a watch after losing its connection
 
+Group options:
+  --at-configuration <index> make the change only while this is the
+                            configuration_index of the group
+  --with <member>           the learner that takes the vote of the replaced member;
+                            without it a new server that waits under the same ID
+  --to <member>             the voter that leads next (default: the leader chooses)
+  --json                    print the result as JSON
+
 Examples:
   chunk-cli "CREATE TABLE world (id u16, name text(32) NULL) CHUNK 16 x 16"
   chunk-cli "SET BLOCK 10 4 IN world id = 7, name = 'door'"
@@ -99,6 +113,7 @@ Examples:
   chunk-cli --id "$(uuidgen)" --retry-id 30s "SET BLOCK 10 4 IN world id = 8"
   chunk-cli --uri chunks://admin@db.example:4242/ shell
   chunk-cli --uri chunks://admin@a.example,b.example/ group
+  chunk-cli --uri chunks://admin@a.example,b.example/ --retry-id 30s group replace c --with d --at-configuration 1841
   chunk-cli --uri chunks://admin@a.example,b.example/ --managed shell
   chunk-cli --new-password-file bot.password "CREATE USER bot PASSWORD"
   chunk-cli "GRANT READ ON world TO bot"

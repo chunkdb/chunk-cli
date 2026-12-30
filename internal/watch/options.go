@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
@@ -46,6 +47,13 @@ type Options struct {
 	catalog        bool
 	rebuildCatalog bool
 	after          Position
+	// ackTimeout is how long a server keeps the place of a lost member.
+	ackTimeout time.Duration
+	// moves marks a slot watch in a managed group. Every member has the slot,
+	// so the watch goes on at the next leader from the saved position. acked is
+	// the highest revision that this command has acknowledged there.
+	moves bool
+	acked *uint64
 }
 
 // wantsCatalog reports whether watch arguments ask for WATCH CATALOG.
@@ -277,6 +285,7 @@ func parseWatchArgs(args []string, json bool) (Options, error) {
 	}
 	if ackTimeoutSet {
 		opts.statement += fmt.Sprintf(" ACK TIMEOUT %d", ackTimeout)
+		opts.ackTimeout = time.Duration(min(ackTimeout, math.MaxInt32)) * time.Millisecond
 	}
 	if len(channels) > 0 {
 		opts.statement += " CHANNEL " + strings.Join(channels, ", ")

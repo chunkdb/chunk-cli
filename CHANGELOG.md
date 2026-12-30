@@ -25,7 +25,14 @@ Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what
 - Validate and print `last_txn` of the WAL archive in SHOW STATUS, the last transaction that the last seal covers. Request IDs and transactions over several tables work while archiving is on, so the CLI no longer knows the reason `archive_enabled`. Part of chunkdb/chunkdb#488.
 - With `--managed`, search for a leader for up to the time of `--retry-id` before a request with an ID is sent. Earlier builds gave up after about a second of an election. Part of chunkdb/chunkdb#488.
 
+- Change a replication group with `group add`, `group remove`, `group replace` and `group transfer`, in text or `--json`. `--at-configuration` makes a change only for the members that you have read. Each refusal says what to do. `--retry-id` bounds the search for a leader and repeats a command after an unknown outcome if that does nothing twice. Part of chunkdb/chunkdb#485.
+- Let `watch --managed --slot` follow the leader. It goes on from the saved position after a failover, a transfer or a lost connection, prints `resumed` because changes can come again, and sends an ACK again that was on its way. Slot members join again on the next leader. Part of chunkdb/chunkdb#483.
+
+### Fixed
+- Accept the files of request IDs in `backup --stream`. The CLI refused every backup that had them.
+
 ### Changed
+- Print a server that still looks for its group with its `reason` and `detail`, skip it in discovery, and accept unknown states, roles and fields of SHOW REPLICATION GROUP. Part of chunkdb/chunkdb#485.
 - Follow a replication group whose members change. Check the group ID and genesis across logins, tell members apart by `identity`, print the member list with the highest `configuration_index` in `group`, and ignore the term of a removed member. Print `replaces`, `failures_tolerated` and the `identity`, `connected` and `applied_index` of each member in `progress`. Managed groups need a server that reports member identities: `roster_digest` and `peer_user` are gone.
 - Refuse the `REPLICATION` statements, which only the members of a group send to each other, before sending. Part of chunkdb/chunkdb#488. Part of chunkdb/chunkdb#485.
 - Print the transaction and table versions of a COMMIT that wrote several tables. Earlier builds reported such a commit as an error.

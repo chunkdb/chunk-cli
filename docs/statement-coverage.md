@@ -50,7 +50,7 @@ Use a single endpoint for all `IF VERSION` guards and connection IDs. See [addre
 | `ACK revision [GENERATION 'generation']`<br>`UNWATCH` | [`watch --slot`][consume] acknowledges printed eligible events, with generation for members. Ctrl-C sends UNWATCH on that stream and drains it through OK. |
 | `WATCH CATALOG [AFTER epoch revision]`<br>`WATCH table REPLICATION [AFTER epoch revision]` | [`watch --catalog` / `watch table --replication`][watch], with `--after` |
 | `SHOW REPLICATION GROUP` | Statement → [managed group status][group]. `group` adds roles observed across seeds. |
-| `ALTER REPLICATION GROUP ADD MEMBER 'id'`<br>`ALTER REPLICATION GROUP REMOVE MEMBER 'id'` | Statement with [`--managed`](CONNECTION.md#managed-replication-groups) → [executor][exec]. |
+| `ALTER REPLICATION GROUP ADD MEMBER 'id' [AT CONFIGURATION n]`<br>`ALTER REPLICATION GROUP REMOVE MEMBER 'id' [AT CONFIGURATION n]`<br>`ALTER REPLICATION GROUP REPLACE MEMBER 'id' [WITH 'successor'] [AT CONFIGURATION n]`<br>`ALTER REPLICATION GROUP TRANSFER LEADERSHIP [TO 'id']` | [`group add`, `remove`, `replace` and `transfer`][group-command], or the statement with [`--managed`](CONNECTION.md#managed-replication-groups) → [executor][exec]. A transfer without a name is not repeated on another leader. |
 | `APPLY $1`<br>`APPLY CATALOG $1`<br>`SHOW APPLIED CATALOG` | Statement at one endpoint, with `--in push.resp` for APPLY → [reply dispatch][dispatch]. See [Feed](FEED.md). |
 | `APPLY GROUP $1 [$2 ...]` | Statement at one endpoint with a push file for each parameter, on a server with `replication_apply_group`, and `replication_apply_tables` for pushes of several epochs → [reply dispatch][dispatch]. The baseline [refuses it][apply-unavailable]. See [Feed](FEED.md). |
 | `CREATE USER [IF NOT EXISTS] name VERIFIER literal/$n [MANAGES USERS] [REQUIRE CHANNEL BINDING]`<br>`ALTER USER name VERIFIER literal/$n`, `ADD VERIFIER literal/$n`, `DROP OLD VERIFIER`, `[NO] MANAGES USERS`, `[NO] REQUIRE CHANNEL BINDING`, `LIMIT max_connections=n, statements_per_sec=n` (either or both)<br>`DROP USER [IF EXISTS] name` | Statement. [`PASSWORD` / `ADD PASSWORD`][password] sends the corresponding verifier |
@@ -71,7 +71,8 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | Attribute `\|n` before a reply with `position` and `position_index`, sent with the HELLO option `positions` | [Attribute reader][attribute]. `--position` prints it with the reply. Other names are ignored. |
 | `+SCRAM server-first`<br>successful HELLO/AUTH map with `protocol`, `server_version`, `max_line_bytes`, `max_parameters`, `max_area_chunks`, `max_response_bytes`, `max_scan_limit`, nullable `server_signature`, `connection_id`, `features`, `options`, `not_applied`, `idle_timeout_ms`, `limits`, `replication` | [Login][login] consumes the challenge and verifies the server signature. [HELLO reader][hello-reader] and [extensions][hello-extensions] check negotiated metadata. [`hello`][hello-output] prints the accepted map. |
 | HELLO nested maps include applied `options`, `not_applied` names with `{reason}`, `replication {role,read_only,group?}`, and `limits {max_area_chunks,max_area_response_bytes,txn_max_written_chunks,txn_max_read_chunks,max_watches,max_returning_rows,max_expression_nodes,max_message_bytes,request_id_window_ms,request_id_max_bytes}` | [HELLO extensions][hello-extensions] and [output][hello-output]. |
-| HELLO group state, fences, `group_id`, `member_id`, `identity`, `genesis` and `configuration_index` after bootstrap and, after election admission, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `mode`, `durable_index`, `applied_durable_index`, `progress` and `failures_tolerated`. Member entries have `member_id`, `identity`, `endpoint` and optional `replaces`. `progress` entries have `member_id`, `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot`. | [Group decoder][group] and [formatter][output]. |
+| HELLO group state, fences, `group_id`, `member_id`, `identity`, `genesis` and `configuration_index` after bootstrap and, after election admission, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `mode`, `durable_index`, `applied_durable_index`, `progress`, `joining` and `failures_tolerated`. A server without a group reports `member_id`, `endpoint`, `reason` and `detail`. Unknown states, roles and fields print as they are. Member entries have `member_id`, `identity`, `endpoint` and optional `replaces`. `progress` entries have `member_id`, `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot`. | [Group decoder][group] and [formatter][output]. |
+| TRANSFER LEADERSHIP `{leader_id,leader_endpoint,term}` | [Group decoder][group] and [group command][group-command]. |
 | `+OK`, `+PONG`, `+applied`, `+skipped` | [Common validators][admin] and [formatter][output]. BEGIN/ROLLBACK use [the shell transaction][txn], and UNWATCH drains to OK. |
 | Committed revision for writes without RETURNING<br>retained deletion floor for COMPACT<br>null for staged writes<br>nullable revision for COMMIT | [Statement dispatch][dispatch] and [shell transaction][txn]. |
 | COMMIT `{txn,versions}` after writes in several tables or BEGIN ID, with nullable revisions by table name<br>SHOW COMMIT null or the same map with `durability` | [Commit decoder][commit-reply] and [formatter][output]. |
@@ -101,7 +102,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | `[schema,{epoch,revision,schema_version,dims,columns,chunk_columns}]` | [Schema push normalizer][watch-schema] and [event renderer][watch-event]. |
 | `[change,epoch,revision,commit_time_ms,user,schema_version,blocks,tag,txn,chunk_changes,(messages),(txn_tables)]`<br>rows `[x,y(,z),before,after]` and chunk-column changes `[cx,cy(,cz),before,after]`<br>overflow world axes are `[chunk,offset]` pairs | [Event renderer][watch-event] and [row, metadata and message decoders][watch-events]. |
 | `[chunks,epoch,revision,commit_time_ms,user,schema_version,chunks,tag,txn,(messages),(txn_tables)]`<br>items `[cx,cy(,cz),version,form_or_null]`<br>tag is bulk/null, messages are bulk channel/payload pairs, txn_tables are table/epoch pairs | [Chunk push output][chunk-push] prints producing version and the bytes in hex, preserving null deletions. |
-| `[progress,epoch,revision]`<br>`[resync,epoch,revision,parent_epoch,fork_revision]` (catalog lineage is null)<br>`[rebalance,epoch,revision]` for a slot member | [Event renderer][watch-event], [catalog stream][catalog] and [slot rebalance][rebalance]. |
+| `[progress,epoch,revision]`<br>`[resync,epoch,revision,parent_epoch,fork_revision]` (catalog lineage is null)<br>`[rebalance,epoch,revision]` for a slot member<br>`INVALID_ARGUMENT reason=not_leader` ends a slot watch, which goes on at the next leader with a `resumed` line | [Event renderer][watch-event], [catalog stream][catalog] and [slot rebalance][rebalance]. |
 | `[catalog,epoch,revision,commit_time_ms,user,events,txn,whole,marker]` with `snapshot/delta/incomplete` marker<br>entries `{kind,action,name,table,data}` carry table/user/slot records or null on drop | [Catalog decoder][catalog], [inventory marker][inventory], [resume position][catalog-resume] and [record validator][catalog-record]. JSON includes [typed schema data and hex histories][schema-json]. |
 | Replication `[replication,epoch,revision,commit_time_ms,user,schema_version,chunks,tag,txn,txn_tables]` with nullable tag, transaction ID and table/epoch pairs<br>chunk entries carry coordinates, version, kind and form/null or `[blocks,chunk_row]`<br>row values are raw parameters | [Replication output][replication] renders parameter and form bytes in hex. |
 | Replication `schema` extends its map with `checks`, `step` and binary `block_schema` and `chunk_schema`<br>`[collect,epoch,revision,chunks]` includes producing version/time<br>`[compact,epoch,revision,before]` | [Replication schema decoder][replication-schema] and [replication output][replication]. |
@@ -155,7 +156,7 @@ OK
 [apply-unavailable]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/engine_cql.cpp#L2250
 [server-error]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/protocol.cpp#L48
 [terminal]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/docs/protocol/connection-closing-replies.md
-[exec]: ../internal/statement/execute.go#L21
+[exec]: ../internal/statement/execute.go#L26
 [block]: ../internal/read/chunk.go#L16
 [metadata]: ../internal/read/read_metadata.go#L15
 [points]: ../internal/read/block_points.go#L45
@@ -173,18 +174,19 @@ OK
 [txn]: ../internal/statement/transaction.go#L59
 [txn-file]: ../internal/statement/transaction_file.go#L67
 [slots]: ../internal/chunkclient/features.go#L196
-[watch]: ../internal/watch/options.go#L114
+[watch]: ../internal/watch/options.go#L122
 [watch-area]: ../internal/watch/area_input.go#L44
-[consume]: ../internal/watch/watch.go#L344
+[consume]: ../internal/watch/watch.go#L424
 [password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
-[login]: ../internal/chunkclient/client.go#L217
+[login]: ../internal/chunkclient/client.go#L220
 [hello-output]: ../internal/connect/connection.go#L430
 [resp]: ../internal/chunkclient/resp.go#L169
 [output]: ../internal/output/value.go#L140
-[hello-reader]: ../internal/chunkclient/client.go#L305
+[hello-reader]: ../internal/chunkclient/client.go#L308
 [hello-extensions]: ../internal/chunkclient/hello_options.go#L95
 [group]: ../internal/chunkclient/replication_group.go
+[group-command]: ../internal/cli/group.go
 [after]: ../internal/connect/read_position.go
 [attribute]: ../internal/chunkclient/read_position.go
 [admin]: ../internal/chunkclient/statement_reply.go#L72

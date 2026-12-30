@@ -101,6 +101,19 @@ func printWatchRebalance(w io.Writer, push chunkclient.Value, json bool) error {
 	return writeWatchLine(w, fmt.Sprintf("rebalance %s:%d\n", epoch, revision))
 }
 
+// printResumed says that a slot watch goes on at another leader, or again at
+// the same one. Changes after position can come again.
+func printResumed(w io.Writer, position Position, info *chunkclient.ServerInfo, json bool) error {
+	member := ""
+	if info != nil && info.Replication != nil && info.Replication.Group != nil {
+		member = info.Replication.Group.MemberID
+	}
+	if json {
+		return output.WriteJSON(w, output.OrderedMap{{Key: "type", Value: "resumed"}, {Key: "position", Value: position}, {Key: "member_id", Value: member}})
+	}
+	return writeWatchLine(w, fmt.Sprintf("resumed %s:%d at member %s, later changes can come again\n", position.Epoch, position.Revision, member))
+}
+
 func writeWatchLine(w io.Writer, line string) error {
 	n, err := io.WriteString(w, line)
 	if err == nil && n != len(line) {
