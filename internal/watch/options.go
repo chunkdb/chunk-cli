@@ -72,7 +72,7 @@ func parseCatalogWatchArgs(args []string, json bool) (Options, error) {
 		return Options{}, fmt.Errorf("watch --catalog takes only --after, --json and --no-reconnect: %w", err)
 	}
 	if fs.NArg() != 0 {
-		return Options{}, fmt.Errorf("watch --catalog takes no table, got %q", fs.Arg(0))
+		return Options{}, errors.New("watch --catalog takes no table")
 	}
 	var afterSet bool
 	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
@@ -120,7 +120,7 @@ func parseWatchArgs(args []string, json bool) (Options, error) {
 	}
 	table := args[0]
 	if table == "" || (table[0] != '_' && (table[0] < 'a' || table[0] > 'z')) || strings.Trim(table, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-		return Options{}, fmt.Errorf("invalid table %q", table)
+		return Options{}, errors.New("invalid table name: names are [a-z_][a-z0-9_]*")
 	}
 	opts := Options{table: table, statement: "WATCH " + table, json: json, ackEvery: 1}
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
@@ -203,7 +203,7 @@ func parseWatchArgs(args []string, json bool) (Options, error) {
 		return Options{}, errors.New("--ack-timeout-ms must be positive")
 	}
 	if fs.NArg() != 0 {
-		return Options{}, fmt.Errorf("unexpected watch argument %q", fs.Arg(0))
+		return Options{}, errors.New("unexpected watch argument: watch takes one table, then its options")
 	}
 	if opts.ackEvery == 0 {
 		return Options{}, errors.New("--ack-every must be positive")

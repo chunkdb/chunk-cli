@@ -122,7 +122,7 @@ func TestMultiAddressBoundsDiscovery(t *testing.T) {
 	b, bDone := testwire.ServeExchanges(t, sessions)
 	var failure bytes.Buffer
 	if exit := cli.Run([]string{"--uri", testwire.MultiURI(a, b), testwire.FirstWrite}, strings.NewReader(""), io.Discard, &failure); exit != 1 ||
-		!strings.Contains(failure.String(), "no writable primary for table world") {
+		!strings.Contains(failure.String(), "no writable primary for the table") {
 		t.Fatalf("exit=%d stderr=%q", exit, failure.String())
 	}
 	testwire.Wait(t, aDone)
@@ -140,7 +140,7 @@ func TestMultiAddressRejectsAmbiguity(t *testing.T) {
 	b, bDone := testwire.ServeExchanges(t, later)
 	var failure bytes.Buffer
 	if exit := cli.Run([]string{"--uri", testwire.MultiURI(a, b), testwire.FirstWrite}, strings.NewReader(""), io.Discard, &failure); exit != 1 ||
-		!strings.Contains(failure.String(), "multiple writable primaries for table world") {
+		!strings.Contains(failure.String(), "multiple writable primaries for the table") {
 		t.Fatalf("exit=%d stderr=%q", exit, failure.String())
 	}
 	testwire.Wait(t, aDone)

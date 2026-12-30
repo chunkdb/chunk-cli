@@ -70,13 +70,13 @@ func newTarget(opts Options, watchTable string, catalog bool, statements ...stri
 		return Target{}, fmt.Errorf("a connection target takes at most %d endpoints", chunkuri.MaxEndpoints)
 	}
 	seen := map[string]bool{strings.ToLower(uri.Address()): true}
-	for _, endpoint := range append(uri.Alternates, opts.Endpoints...) {
+	for i, endpoint := range append(uri.Alternates, opts.Endpoints...) {
 		candidate := uri
 		candidate.Host, candidate.Port = endpoint.Host, endpoint.Port
 		candidate.Alternates = nil
 		key := strings.ToLower(candidate.Address())
 		if seen[key] {
-			return Target{}, fmt.Errorf("duplicate connection endpoint %s", candidate.Address())
+			return Target{}, fmt.Errorf("duplicate connection endpoint at position %d", i+2)
 		}
 		seen[key] = true
 		target.endpoints = append(target.endpoints, candidate)
@@ -107,14 +107,14 @@ func newTarget(opts Options, watchTable string, catalog bool, statements ...stri
 		if target.table == "" {
 			target.table = table
 		} else if table != "" && table != target.table {
-			return Target{}, routingTableMismatch(table, target.table)
+			return Target{}, routingTableMismatch(table)
 		}
 	}
 	if target.table == "" {
 		return Target{}, errors.New("a multi-address connection needs a table; use --table or put the table in the URI path")
 	}
 	if !cql.ValidIdentifier(target.table) || target.table[0] == '_' || len(target.table) > 64 {
-		return Target{}, fmt.Errorf("invalid routing table %q", target.table)
+		return Target{}, errors.New("invalid routing table from --table or the URI path: names are [a-z][a-z0-9_]*, at most 64 characters")
 	}
 	return target, nil
 }
@@ -134,7 +134,7 @@ func (t Target) CheckStatement(statement string) error {
 		return directEndpointRequired(local)
 	}
 	if t.group == nil && table != "" && table != t.table {
-		return routingTableMismatch(table, t.table)
+		return routingTableMismatch(table)
 	}
 	return nil
 }
@@ -143,8 +143,9 @@ func directEndpointRequired(command string) error {
 	return fmt.Errorf("%s requires a single endpoint", command)
 }
 
-func routingTableMismatch(table, route string) error {
-	return fmt.Errorf("statement names table %s; this connection routes by table %s", table, route)
+// The route can come from the URI path, so the error does not name it.
+func routingTableMismatch(table string) error {
+	return fmt.Errorf("statement names table %s; this connection routes by another table, from --table, the URI path or an earlier statement", table)
 }
 
 // DiscoveryError reports a sweep that could not establish a unique
@@ -243,15 +244,15 @@ func (t Target) Open(ctx context.Context, login chunkclient.Login) (*chunkclient
 		}
 		if selected != nil {
 			_ = client.Close()
-			return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("multiple writable primaries for table %s: %s and %s", t.table, primary.URI.Address(), endpoint.Address())}
+			return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("multiple writable primaries for the table: %s and %s", primary.URI.Address(), endpoint.Address())}
 		}
 		selected, primary = client, PrimaryLocation{URI: endpoint, Epoch: epoch}
 	}
 	if inconclusive {
-		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("discovery inconclusive for table %s (%s)", t.table, strings.Join(refusals, "; "))}
+		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("discovery inconclusive for the table (%s)", strings.Join(refusals, "; "))}
 	}
 	if selected == nil {
-		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("no writable primary for table %s (%s)", t.table, strings.Join(refusals, "; "))}
+		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("no writable primary for the table (%s)", strings.Join(refusals, "; "))}
 	}
 	client := selected
 	selected = nil
