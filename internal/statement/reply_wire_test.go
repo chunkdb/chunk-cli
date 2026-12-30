@@ -22,10 +22,10 @@ func TestReplicationGroupWire(t *testing.T) {
 	checkAdminReply(t, statement, testwire.Map("state", b("standalone")), "state = standalone", `"state":"standalone"`)
 	checkAdminReply(t, statement, testwire.Map("state", b("bootstrap_required"), "writes_fenced", "#t\r\n",
 		"elections_fenced", "#t\r\n", "voters", "*0\r\n"), "state = bootstrap_required", `"voters":[]`)
-	voter := testwire.Map("member_id", b("a"), "endpoint", b("chunks://a.example:4242/"), "peer_user", b("peer_a"))
 	fields := []string{"state", b("bootstrapped"), "writes_fenced", "#t\r\n", "elections_fenced", "#t\r\n", "group_id", b(testwire.Epoch),
-		"member_id", b("a"), "genesis", b(strings.Repeat("b", 64)), "roster_digest", b(strings.Repeat("c", 64)), "voters", "*1\r\n" + voter}
-	checkAdminReply(t, statement, testwire.Map(fields...), "member_id = a", `"peer_user":"peer_a"`)
+		"member_id", b("a"), "identity", b(testwire.MemberIdentity("a")), "genesis", b(strings.Repeat("b", 64)), "configuration_index", ":4\r\n",
+		"voters", "*1\r\n" + testwire.GroupMember("a")}
+	checkAdminReply(t, statement, testwire.Map(fields...), "configuration_index = 4", `"voters":[{"member_id":"a","identity":"`+testwire.MemberIdentity("a")+`","endpoint":"chunks://a.example:4242/"}]`)
 	checkAdminReply(t, statement, testwire.Map(append(fields, "commit_term", ":1\r\n", "commit_index", "(18446744073709551615\r\n")...),
 		"commit_index = 18446744073709551615", `"commit_index":"18446744073709551615"`)
 	checkBadAdminReply(t, statement, testwire.Map(append(fields, "commit_term", ":1\r\n", "commit_index", ":-1\r\n")...), "invalid or missing commit_index")
@@ -74,6 +74,18 @@ func TestDamageReportWire(t *testing.T) {
 	checkAdminReply(t, statement, testwire.Map(append(backup, "skipped", "*0\r\n")...), "skipped = []", `"skipped":[]`)
 	checkBadAdminReply(t, statement, testwire.Map(backup...), "invalid or missing skipped")
 	checkBadAdminReply(t, statement, testwire.Map(append(backup, "skipped", "*1\r\n"+testwire.Map(damage...))...), "invalid or missing table")
+}
+
+func TestMemberBackupWire(t *testing.T) {
+	backup := func(index string) string {
+		return testwire.Map("tables", ":0\r\n", "files", ":8\r\n", "bytes", ":200\r\n", "cuts", "*0\r\n", "skipped", "*0\r\n",
+			"replication", testwire.Map("group_id", testwire.Bulk(testwire.Epoch), "member_id", testwire.Bulk("b"), "term", ":3\r\n", "index", index))
+	}
+	const statement = "BACKUP TO 'snapshot' SKIP DAMAGED"
+	checkAdminReply(t, statement, backup("(9223372036854775808\r\n"),
+		"replication:\n  group_id = "+testwire.Epoch+"\n  member_id = b\n  term = 3\n  index = 9223372036854775808",
+		`"replication":{"group_id":"`+testwire.Epoch+`","member_id":"b","term":3,"index":"9223372036854775808"}`)
+	checkBadAdminReply(t, statement, backup("_\r\n"), "invalid or missing index")
 }
 
 func TestRestoreMissingBackupWire(t *testing.T) {

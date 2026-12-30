@@ -90,11 +90,11 @@ chunk-cli --uri "$GROUP_URI" --managed shell
 chunk-cli --uri "$GROUP_URI" --managed watch world
 ```
 
-The result includes the `SHOW REPLICATION GROUP` roster, write and election fences, and the reported `term`, `leader_id` and `leader_endpoint` when available.
-In `voters`, `incoming_voters` and `learners`, `role` is the member's own report for that term or `unknown` if unavailable.
+The result includes the members from `SHOW REPLICATION GROUP`, the write and election fences, and the reported `term`, `leader_id` and `leader_endpoint` when available. If the seeds know different member lists, `group` prints the one with the highest `configuration_index`.
+In `voters`, `incoming_voters` and `learners`, `role` is the member's own report for that term or `unknown` if unavailable. During a replacement two entries can share a `member_id`, so tell them apart by `identity`.
 
 `--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
-The CLI checks the group ID, genesis and roster digest across logins. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
+The CLI checks the group ID and genesis across logins. The members can change under an open shell or watch. A seed that the group has removed reports the role `removed`, and the CLI does not take its term as the term of the group. Take such an address out of your seeds. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
 If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. Ctrl-C interrupts these waits.
 An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`.
 `IF VERSION` works with `--managed` because members of a group share table epochs and versions.
@@ -111,7 +111,7 @@ With `--managed`, the CLI treats these replies differently:
 | `INVALID_ARGUMENT reason=replication_fenced` | The group does not accept this statement. The CLI reports it without retrying. |
 | `OUTCOME_UNKNOWN`, or a connection lost before the reply | The write may have applied or may still apply. The CLI sends it again only with [`--retry-id`](TRANSACTIONS.md#request-ids) and an ID. Otherwise a one-shot command exits 5. |
 
-After an unknown outcome, read the affected data from the serving leader before deciding whether to write again. Check the committed roster after an uncertain membership change. The [managed write example](../examples/managed-write.sh) handles these exit codes.
+After an unknown outcome, read the affected data from the serving leader before deciding whether to write again. Check the committed members after an uncertain membership change. The [managed write example](../examples/managed-write.sh) handles these exit codes.
 
 A transaction file refused for leadership runs once more from `BEGIN` on the new leader, unless `--no-retry` is set.
 In the shell, a refusal inside a transaction or a lost connection reconnects without resending. Enter `ROLLBACK` at `chunk!>` before running another statement.
@@ -124,11 +124,11 @@ Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or A
 
 - `standalone` reports only the state.
 - `bootstrap_required` includes the fences and an empty voter list.
-- `bootstrapped` includes the fences, group and member IDs, genesis and roster digests, and the voters. The committed term and index appear together when log fetch or election state is available. Members with learners or election state also list `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
-- `mode` is `synchronous` when the leader also takes writes to tables, and `membership` otherwise. A synchronous member adds `durable_index`, `applied_durable_index` and, on the leader, `progress` with each member's `matched_index` and `needs_snapshot`.
+- `bootstrapped` includes the fences, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. Members with learners or election state also list `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
+- Each member entry has `member_id`, `identity` and `endpoint`. A member that takes the vote of another one also has `replaces` with the identity of that voter.
+- `mode` is `synchronous` when the leader also takes writes to tables, and `membership` otherwise. A synchronous member adds `durable_index`, `applied_durable_index` and, on the leader, `progress` and `failures_tolerated`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop.
 
-For peer diagnostics, open a dedicated single-address shell with verified TLS and `--channel-binding require`. A successful `REPLICATION HELLO` reserves that connection for peer traffic until it closes. Use `REPLICATION FETCH` there only when the reply advertises `log_fetch`.
-The CLI sends these two statements as raw CQL. Follow the [peer protocol](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md) to verify identity and log continuity.
+For peer diagnostics, open a dedicated single-address shell with verified TLS and `--channel-binding require`. A successful `REPLICATION HELLO` reserves that connection for peer traffic until it closes. Pass the binary member record of the sender with `--in member.bin REPLICATION HELLO 'group' 'identity' 'genesis' $1`. The CLI sends peer statements as raw CQL and does not build the record. Follow the [peer protocol](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md) for the record and for `REPLICATION FETCH SNAPSHOT` and `REPLICATION FETCH TREE`.
 
 ## Several addresses for one table
 

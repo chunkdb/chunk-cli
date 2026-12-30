@@ -48,7 +48,7 @@ Use a single endpoint for all `IF VERSION` guards, connection IDs and peer comma
 | `WATCH CATALOG [AFTER epoch revision]`<br>`WATCH table REPLICATION [AFTER epoch revision]` | [`watch --catalog` / `watch table --replication`][watch], with `--after` |
 | `SHOW REPLICATION GROUP` | Statement → [managed group status][group]. `group` adds roles observed across seeds. |
 | `ALTER REPLICATION GROUP ADD MEMBER 'id'`<br>`ALTER REPLICATION GROUP REMOVE MEMBER 'id'` | Statement with [`--managed`](CONNECTION.md#managed-replication-groups) → [executor][exec]. |
-| `REPLICATION HELLO 'group' 'member' 'genesis' 'roster'`<br>`REPLICATION FETCH term index [OFFSET bytes]` | Raw CQL in a [dedicated shell](CONNECTION.md#one-members-view). The CLI has no peer synchronization helper. |
+| `REPLICATION HELLO 'group' 'identity' 'genesis' $1`<br>`REPLICATION FETCH SNAPSHOT term index [OFFSET bytes]`<br>`REPLICATION FETCH TREE 'digest' [FILE offset] [OFFSET bytes] [LIMIT bytes]` | Raw CQL in a [dedicated shell](CONNECTION.md#one-members-view). The CLI has no peer synchronization helper. |
 | `APPLY $1`<br>`APPLY CATALOG $1`<br>`SHOW APPLIED CATALOG` | Statement at one endpoint, with `--in push.resp` for APPLY → [reply dispatch][dispatch]. See [Feed](FEED.md). |
 | `APPLY GROUP $1 [$2 ...]` | Statement at one endpoint with a push file for each parameter, on a server with `replication_apply_group`, and `replication_apply_tables` for pushes of several epochs → [reply dispatch][dispatch]. The baseline [refuses it][apply-unavailable]. See [Feed](FEED.md). |
 | `CREATE USER [IF NOT EXISTS] name VERIFIER literal/$n [MANAGES USERS] [REQUIRE CHANNEL BINDING]`<br>`ALTER USER name VERIFIER literal/$n`, `ADD VERIFIER literal/$n`, `DROP OLD VERIFIER`, `[NO] MANAGES USERS`, `[NO] REQUIRE CHANNEL BINDING`, `LIMIT max_connections=n, statements_per_sec=n` (either or both)<br>`DROP USER [IF EXISTS] name` | Statement. [`PASSWORD` / `ADD PASSWORD`][password] sends the corresponding verifier |
@@ -68,7 +68,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | --- | --- |
 | `+SCRAM server-first`<br>successful HELLO/AUTH map with `protocol`, `server_version`, `max_line_bytes`, `max_parameters`, `max_area_chunks`, `max_response_bytes`, `max_scan_limit`, nullable `server_signature`, `connection_id`, `features`, `options`, `not_applied`, `idle_timeout_ms`, `limits`, `replication` | [Login][login] consumes the challenge and verifies the server signature. [HELLO reader][hello-reader] and [extensions][hello-extensions] check negotiated metadata. [`hello`][hello-output] prints the accepted map. |
 | HELLO nested maps include applied `options`, `not_applied` names with `{reason}`, `replication {role,read_only,group?}`, and `limits {max_area_chunks,max_area_response_bytes,txn_max_written_chunks,txn_max_read_chunks,max_watches,max_returning_rows,max_expression_nodes,max_message_bytes,request_id_window_ms,request_id_max_bytes}` | [HELLO extensions][hello-extensions] and [output][hello-output]. |
-| HELLO group state, fences, available identity fields and, after election admission, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `mode`, `durable_index`, `applied_durable_index` and `progress`. | [Group decoder][group] and [formatter][output]. |
+| HELLO group state, fences, `group_id`, `member_id`, `identity`, `genesis` and `configuration_index` after bootstrap and, after election admission, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `mode`, `durable_index`, `applied_durable_index`, `progress` and `failures_tolerated`. Member entries have `member_id`, `identity`, `endpoint` and optional `replaces`. `progress` entries have `member_id`, `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot`. | [Group decoder][group] and [formatter][output]. |
 | `+OK`, `+PONG`, `+applied`, `+skipped` | [Common validators][admin] and [formatter][output]. BEGIN/ROLLBACK use [the shell transaction][txn], and UNWATCH drains to OK. |
 | Committed revision for writes without RETURNING<br>retained deletion floor for COMPACT<br>null for staged writes<br>nullable revision for COMMIT | [Statement dispatch][dispatch] and [shell transaction][txn]. |
 | COMMIT `{txn,versions}` after writes in several tables or BEGIN ID, with nullable revisions by table name<br>SHOW COMMIT null or the same map with `durability` | [Commit decoder][commit-reply] and [formatter][output]. |
@@ -89,7 +89,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | SHOW TABLE STATS map with epoch/frontier, geometry, present block/population/tombstone counts, floors, load/cache/history/transaction counts, files and byte counts by class, slot/watch/feed counts and nullable WAL archive occupancy/state | [Stats decoder][stats] and [formatter][output]. |
 | SHOW STATUS version, uptime, read-only, directory and table feature maps, activation status, fences, table roles, epochs, `applied_catalog` and optional archive detail | [Status validator][status] and [formatter][output]. |
 | SHOW MIGRATIONS records `{name,applied_ms,user,statement,outcome,steps}`, nullable user and steps | [Migration list][migrations-list] and [administrative validators][admin]. |
-| CHECK TABLE `{chunks,damaged}` with `{chunk,file,code,detail}` records<br>BACKUP TO `{tables,files,bytes,cuts}` with `{table,epoch,revision}` cuts and, with SKIP DAMAGED, damage records that also name the table | [Administrative validators][admin] and [formatter][output]. |
+| CHECK TABLE `{chunks,damaged}` with `{chunk,file,code,detail}` records<br>BACKUP TO `{tables,files,bytes,cuts}` with `{table,epoch,revision}` cuts and, with SKIP DAMAGED, damage records that also name the table. On a replication group member also `replication {group_id,member_id,term,index}` | [Administrative validators][admin] and [formatter][output]. |
 | BACKUP STREAM `+BACKUP STREAM` then bounded nonempty bulk payloads plus an empty bulk terminator | [Stream writer][backup] validates archive headers, checksums, trailer and terminator before publishing the local file. Prints file and summary. |
 | RESTORE TABLE `{table,epoch,parent_epoch,fork_revision,files,bytes}`, with `split_transactions` when ALLOW SPLIT let a part through<br>PROMOTE TABLE `{table,epoch,parent_epoch,fork_revision}` | [Administrative validators][admin] and [formatter][output]. |
 | SHOW SLOTS array of `{table,name,epoch,acked,revision,lag_revisions,retained_bytes,attached,peer,last_ack_ms,lost,lost_reason,filters,owner,partitions}`<br>`filters` has `area,areas,column_ids,columns,no_before,chunks,channels`<br>each partition has `partition,acked,attached,peer,last_ack_ms` | [Slots decoder][slots] and [formatter][output]. |
@@ -175,7 +175,7 @@ OK
 [password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
 [login]: ../internal/chunkclient/client.go#L213
-[hello-output]: ../internal/connect/connection.go#L321
+[hello-output]: ../internal/connect/connection.go#L390
 [resp]: ../internal/chunkclient/resp.go#L169
 [output]: ../internal/output/value.go#L120
 [hello-reader]: ../internal/chunkclient/client.go#L301
@@ -198,7 +198,7 @@ OK
 [catalog-resume]: ../internal/watch/catalog.go#L46
 [rebalance]: ../internal/watch/member.go#L85
 [inventory]: ../internal/watch/catalog.go#L15
-[catalog-record]: ../internal/chunkclient/statement_reply.go#L352
+[catalog-record]: ../internal/chunkclient/statement_reply.go#L363
 [schema-json]: ../internal/output/schema.go#L137
 [replication]: ../internal/watch/replication.go#L14
 [replication-schema]: ../internal/watch/replication.go#L248

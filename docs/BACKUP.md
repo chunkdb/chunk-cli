@@ -25,6 +25,7 @@ cuts:
 The reply reports table cuts, file counts and copied bytes.
 A cut identifies the last included revision, which orders committed changes within a table.
 In a multi-table backup, the server captures each table's revision at one common cut.
+On a member of a replication group the reply also has `replication` with the `group_id`, `member_id`, `term` and `index` of the last log entry that the backup holds. Compare `term` and `index` with `commit_term` and `commit_index` from `group` to see how old the copy is.
 The backup includes table schemas, users and named migration history.
 
 2. Restore one table of the copy while the server keeps serving with `RESTORE TABLE`, or restore the whole copy offline with the server's `chunkdb_restore` tool. See [online restore](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/backup-and-restore.md).

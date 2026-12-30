@@ -208,9 +208,20 @@ func ValidateBackup(reply Value, skipDamaged bool) error {
 		}
 	}
 	if _, present := reply.Lookup("skipped"); present || skipDamaged {
-		return validateDamageList(statement, reply, "skipped", true)
+		if err := validateDamageList(statement, reply, "skipped", true); err != nil {
+			return err
+		}
 	}
-	return nil
+	// A copy of a replication group member names the last log entry it holds.
+	replication, found := reply.Lookup("replication")
+	if !found {
+		return nil
+	}
+	if err := validateReplyFields(statement, reply, replyField{"replication", KindMap, false}); err != nil {
+		return err
+	}
+	return validateReplyFields(statement+" replication", replication, replyField{"group_id", replyEpoch, false},
+		replyField{"member_id", KindBulk, false}, replyField{"term", replyUint, false}, replyField{"index", replyUint, false})
 }
 
 func ValidateCheckTable(reply Value) error {

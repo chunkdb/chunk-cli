@@ -672,8 +672,7 @@ func TestManagedWriteExample(t *testing.T) {
 	}
 	const write, read = "SET BLOCK 0 0 IN world_cli kind = 1", "GET BLOCK 0 0 FROM world_cli"
 	hello, b := testwire.GroupHello, testwire.Bulk
-	voter := testwire.Map("member_id", b("a"), "endpoint", b("chunks://a.example:4242/"), "peer_user", b("peer_a"))
-	group := testwire.Map(append(testwire.GroupFields("a", "leader", "a", 1), "voters", "*1\r\n"+voter)...)
+	group := testwire.Map(append(testwire.GroupFields("a", "leader", "a", 1), "voters", "*1\r\n"+testwire.GroupMember("a"))...)
 	describe := strings.Replace(testwire.Describe(testwire.Epoch, 1, testwire.Column("kind", "u8", 1), 1, 2), b("world"), b("world_cli"), 1)
 	for _, tc := range []struct {
 		reply string

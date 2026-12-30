@@ -19,6 +19,19 @@ func PrimaryHello(role, readOnly string) Exchange {
 	return Exchange{Command: "HELLO 3", Reply: hello}
 }
 
+// MemberIdentity is the identity of a member in these tests, unless a test
+// replaces the member.
+func MemberIdentity(member string) string {
+	name := fmt.Sprintf("%x", member)
+	return strings.Repeat("0", 32-len(name)) + name
+}
+
+// GroupMember is an entry of the member lists. The extra fields follow.
+func GroupMember(member string, extra ...string) string {
+	return Map(append([]string{"member_id", Bulk(member), "identity", Bulk(MemberIdentity(member)),
+		"endpoint", Bulk("chunks://" + member + ".example:4242/")}, extra...)...)
+}
+
 func GroupFields(member, role, leader string, term uint64) []string {
 	writes, elections, endpoint := "#t\r\n", "#f\r\n", ""
 	if role == "leader" {
@@ -31,10 +44,10 @@ func GroupFields(member, role, leader string, term uint64) []string {
 		endpoint = "chunks://" + leader + ".example:4242/"
 	}
 	fields := []string{"state", Bulk("bootstrapped"), "writes_fenced", writes, "elections_fenced", elections,
-		"group_id", Bulk(Epoch), "member_id", Bulk(member), "genesis", Bulk(strings.Repeat("b", 64)),
-		"roster_digest", Bulk(strings.Repeat("c", 64))}
+		"group_id", Bulk(Epoch), "member_id", Bulk(member), "identity", Bulk(MemberIdentity(member)),
+		"genesis", Bulk(strings.Repeat("b", 64)), "configuration_index", ":1\r\n"}
 	if role != "" {
-		fields = append(fields, "role", Bulk(role), "term", fmt.Sprintf(":%d\r\n", term),
+		fields = append(fields, "term", fmt.Sprintf(":%d\r\n", term), "role", Bulk(role),
 			"leader_id", Bulk(leader), "leader_endpoint", Bulk(endpoint))
 	}
 	return fields

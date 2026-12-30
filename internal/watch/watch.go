@@ -217,7 +217,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			cut := watch.areas.cut
 			return fmt.Errorf("WATCH AREA: disconnected before covering %s:%d, rebuild the affected areas: %w", cut.Epoch, cut.Revision, err)
 		}
-		slotFailed := (primary.Epoch != "" || primary.MemberID != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
+		slotFailed := (primary.Epoch != "" || primary.Identity != "") && watch.slot != "" && connect.HasServerReason(err, "INTERNAL", "slot_watch_failed")
 		if watch.noReconnect || !slotFailed && !watchCanReconnect(err, target) {
 			return err
 		}

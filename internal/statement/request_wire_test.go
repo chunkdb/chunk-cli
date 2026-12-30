@@ -336,19 +336,20 @@ func TestSplitRestoreWire(t *testing.T) {
 }
 
 func TestSynchronousGroupStatusWire(t *testing.T) {
-	voter := func(id string) string {
-		return testwire.Map("member_id", testwire.Bulk(id), "endpoint", testwire.Bulk("chunks://"+id+".example:4242/"), "peer_user", testwire.Bulk("peer_"+id))
-	}
-	fields := append(testwire.GroupFields("a", "leader", "a", 3), "voters", "*2\r\n"+voter("a")+voter("b"), "mode", testwire.Bulk("synchronous"),
-		"durable_index", ":12\r\n", "applied_durable_index", ":11\r\n")
+	fields := testwire.GroupFields("a", "leader", "a", 3)
+	fields = append(fields, "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b"), "mode", testwire.Bulk("synchronous"),
+		"failures_tolerated", ":1\r\n", "durable_index", ":12\r\n", "applied_durable_index", ":11\r\n")
 	progress := func(index string) string {
-		return "*1\r\n" + testwire.Map("member_id", testwire.Bulk("b"), "matched_index", index, "needs_snapshot", "#f\r\n")
+		return "*1\r\n" + testwire.Map("member_id", testwire.Bulk("b"), "identity", testwire.Bulk(testwire.MemberIdentity("b")), "connected", "#t\r\n",
+			"matched_index", index, "applied_index", ":9\r\n", "needs_snapshot", "#f\r\n")
 	}
 	const statement = "SHOW REPLICATION GROUP"
 	good := testwire.Map(append(fields, "progress", progress(":10\r\n"))...)
-	checkAdminReply(t, statement, good, "mode = synchronous\ndurable_index = 12\napplied_durable_index = 11\nprogress:\n  1) member_id = b, matched_index = 10, needs_snapshot = false",
-		`"progress":[{"member_id":"b","matched_index":10,"needs_snapshot":false}]`)
+	checkAdminReply(t, statement, good, "mode = synchronous\nfailures_tolerated = 1\ndurable_index = 12\napplied_durable_index = 11\nprogress:\n  1) member_id = b, identity = "+testwire.MemberIdentity("b")+", connected = true, matched_index = 10, applied_index = 9, needs_snapshot = false",
+		`"progress":[{"member_id":"b","identity":"`+testwire.MemberIdentity("b")+`","connected":true,"matched_index":10,"applied_index":9,"needs_snapshot":false}]`)
 	checkBadAdminReply(t, statement, testwire.Map(append(fields, "progress", progress("_\r\n"))...), "matched_index")
+	fields[len(fields)-5] = "_\r\n"
+	checkBadAdminReply(t, statement, testwire.Map(fields...), "failures_tolerated")
 }
 
 func TestRepeatWriteOnNewLeader(t *testing.T) {

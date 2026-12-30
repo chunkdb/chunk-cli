@@ -348,7 +348,7 @@ func TestMultiAddressRejectsNodeLocalCommands(t *testing.T) {
 	statements := []string{
 		"CANCEL 17", "kill\tconnection 17", "SHOW CONNECTIONS", "SHOW STATUS", "SHOW METRICS", "SHOW APPLIED CATALOG",
 		"RELOAD TLS", "FLUSH WAL", "PROMOTE TABLE world", "RECOVER TABLE world",
-		"SHOW REPLICATION GROUP", "REPLICATION HELLO 'g' 'm' 'h' 'r'", "REPLICATION FETCH 0 0",
+		"SHOW REPLICATION GROUP", "REPLICATION HELLO 'g' 'm' 'h' $1", "REPLICATION FETCH SNAPSHOT 1 1",
 		"SET BLOCK 0 0 IN world v = 8 IF VERSION 9", "DELETE BLOCK 0 0 FROM world IF VERSION 9",
 		"APPLY $1", "BACKUP STREAM", "RESTORE TABLE world FROM 'backup'",
 	}
