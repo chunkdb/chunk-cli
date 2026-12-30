@@ -288,6 +288,48 @@ func TestGroupCommandLosesTheLeaderBeforeTheChange(t *testing.T) {
 	}
 }
 
+// Each change of the members is one line of the text, and JSON has all fields.
+// Fields and kinds of a later server are printed as they are.
+func TestGroupPrintsPendingChanges(t *testing.T) {
+	bulk := testwire.Bulk
+	old, fresh := strings.Repeat("c", 32), strings.Repeat("e", 32)
+	change := func(kind, state string, extra ...string) string {
+		return testwire.Map(append([]string{"kind", bulk(kind), "state", bulk(state), "member_id", bulk("c")}, extra...)...)
+	}
+	show := func(changes ...string) string {
+		return testwire.Map(append(testwire.GroupFields("a", "leader", "a", 1), "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b", "later", "#t\r\n"),
+			"entry_version", ":1\r\n", "known_features", "(18446744073709551615\r\n", "log_entry_version", ":1\r\n", "log_features", ":7\r\n",
+			"learners", "*1\r\n"+testwire.GroupMember("c", "wants_vote", "#t\r\n"),
+			"peer_secret_digests", "*2\r\n"+bulk("first")+bulk("second"), "later", testwire.Map("x", ":1\r\n"),
+			"pending_changes", fmt.Sprintf("*%d\r\n", len(changes))+strings.Join(changes, ""),
+			"progress", "*1\r\n"+testwire.Map("member_id", bulk("b"), "identity", bulk(testwire.MemberIdentity("b")), "connected", "#f\r\n", "matched_index", ":0\r\n",
+				"applied_index", ":0\r\n", "needs_snapshot", "#f\r\n", "entry_version", "_\r\n", "known_features", "_\r\n"))...)
+	}
+	var reply atomic.Value
+	group := testwire.ServeGroup(t, &testwire.Group{Answer: func(string, string) (string, bool) { return reply.Load().(string), false }})
+	reply.Store(show(
+		change("replace", "waiting", "identity", bulk(old), "successor_id", bulk("c"), "successor_identity", bulk(fresh), "from_configuration", ":7\r\n"),
+		change("remove", "later_state", "identity", bulk(old), "from_configuration", "_\r\n"),
+		change("later_kind", "joint", "weight", ":3\r\n")))
+	code, out, failure := runGroupCommand(t, group, "group")
+	want := "pending_changes:\n  1) change = replace c (" + old + ") with c (" + fresh + "), waiting, from configuration 7\n" +
+		"  2) change = remove c (" + old + "), later_state\n  3) kind = later_kind, state = joint, member_id = c, weight = 3\n"
+	if code != 0 || failure != "" || !strings.Contains(out, want) || !strings.Contains(out, ".example:4242/, wants_vote = true, role = unknown\n") || !strings.Contains(out, "peer_secret_digests = [first, second]\n") ||
+		!strings.Contains(out, "known_features = 18446744073709551615\n") || !strings.Contains(out, "entry_version = NULL, known_features = NULL") {
+		t.Fatal(code, out, failure)
+	}
+	code, out, failure = runGroupCommand(t, group, "group", "--json")
+	if code != 0 || failure != "" || !strings.Contains(out, `"pending_changes":[{"kind":"replace","state":"waiting","member_id":"c","identity":"`+old+
+		`","successor_id":"c","successor_identity":"`+fresh+`","from_configuration":7},{"kind":"remove","state":"later_state","member_id":"c","identity":"`+old+
+		`","from_configuration":null},{"kind":"later_kind","state":"joint","member_id":"c","weight":3}]`) || !strings.Contains(out, `"later":{"x":1}`) {
+		t.Fatal(code, out, failure)
+	}
+	reply.Store(show())
+	if code, out, failure := runGroupCommand(t, group, "group"); code != 0 || !strings.Contains(out, "pending_changes = []\n") {
+		t.Fatal(code, out, failure)
+	}
+}
+
 // Earlier servers send more fields at login and in SHOW, later ones do not.
 func TestGroupOfAnEarlierServer(t *testing.T) {
 	older := []string{"elections_fenced", "#f\r\n", "mode", testwire.Bulk("synchronous"), "sync_writes", "#t\r\n"}

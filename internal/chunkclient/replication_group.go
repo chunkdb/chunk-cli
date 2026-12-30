@@ -39,9 +39,12 @@ func (g ReplicationGroup) Serving() bool {
 }
 
 // ReplicationMember is one entry of the member lists. Replaces is the identity
-// of the voter whose vote this member takes, or empty.
+// of the voter whose vote this member takes, or empty. WantsVote says of a
+// learner whether it gets a vote by itself once it has caught up. It is nil in
+// the other lists and on an earlier server.
 type ReplicationMember struct {
 	MemberID, Identity, Endpoint, Replaces string
+	WantsVote                              *bool
 }
 
 // CompareMembers orders members by member ID and then by identity.
@@ -72,6 +75,36 @@ type ReplicationGroupStatus struct {
 	// FailuresTolerated is how many more voters can fail before writes stop,
 	// reported by the leader.
 	FailuresTolerated *uint64
+	// PendingChanges lists the changes of the members that are not complete,
+	// reported by the leader. It is nil if the server does not report it.
+	PendingChanges []ReplicationChange
+	// EntryVersion and KnownFeatures are what the program of the member knows,
+	// LogEntryVersion and LogFeatures what its log and directory need. They are
+	// nil on an earlier server.
+	EntryVersion, KnownFeatures, LogEntryVersion, LogFeatures *uint64
+	// PeerSecretDigests is nil without ADMIN on * and on an earlier server.
+	PeerSecretDigests []string
+}
+
+// ReplicationChange is a change of the members that is not complete. Kind is
+// join, add, remove or replace, and State proposed, joint or waiting. Later
+// servers can report others. The members of an unknown kind can be empty.
+type ReplicationChange struct {
+	Kind, State                    string
+	MemberID, Identity             string
+	SuccessorID, SuccessorIdentity string
+	// FromConfiguration is the configuration index before the change, nil if
+	// the leader does not know it any more.
+	FromConfiguration *uint64
+}
+
+// Known reports a kind of change that this program can describe.
+func (c ReplicationChange) Known() bool {
+	switch c.Kind {
+	case "join", "add", "remove", "replace":
+		return true
+	}
+	return false
 }
 
 // LeadershipTransfer names the leader after a transfer.
@@ -105,6 +138,9 @@ type ReplicationProgress struct {
 	Connected                  bool
 	MatchedIndex, AppliedIndex uint64
 	NeedsSnapshot              bool
+	// EntryVersion and KnownFeatures are nil if the member has not told this
+	// leader, and on an earlier server.
+	EntryVersion, KnownFeatures *uint64
 }
 
 const maxGroupMembers = 64
@@ -253,6 +289,12 @@ func parseGroupMembers(command, key string, list Value) ([]ReplicationMember, er
 			}
 			member.Replaces = string(replaces.Bulk)
 		}
+		if wants, found := item.Lookup("wants_vote"); found {
+			if err := validateReplyFields(command, item, replyField{"wants_vote", KindBool, false}); err != nil {
+				return nil, err
+			}
+			member.WantsVote = &wants.Bool
+		}
 		ordered := i == 0 || CompareMembers(members[i-1], member) < 0
 		if key == "joining" {
 			ordered = !slices.ContainsFunc(members[:i], func(other ReplicationMember) bool { return other.Identity == member.Identity })
@@ -366,6 +408,31 @@ func parseLeaderView(command string, value Value, status *ReplicationGroupStatus
 			*field.dst = &number
 		}
 	}
+	for _, field := range []struct {
+		name string
+		dst  **uint64
+	}{{"entry_version", &status.EntryVersion}, {"known_features", &status.KnownFeatures},
+		{"log_entry_version", &status.LogEntryVersion}, {"log_features", &status.LogFeatures}} {
+		var err error
+		if *field.dst, err = optionalUint(command, value, field.name); err != nil {
+			return err
+		}
+	}
+	if err := parsePendingChanges(command, value, status); err != nil {
+		return err
+	}
+	if digests, found := value.Lookup("peer_secret_digests"); found {
+		if err := validateReplyFields(command, value, replyField{"peer_secret_digests", KindArray, false}); err != nil {
+			return err
+		}
+		status.PeerSecretDigests = make([]string, len(digests.Items))
+		for i, digest := range digests.Items {
+			if digest.Kind != KindBulk {
+				return fmt.Errorf("%s: invalid peer_secret_digests", command)
+			}
+			status.PeerSecretDigests[i] = string(digest.Bulk)
+		}
+	}
 	progress, found := value.Lookup("progress")
 	if !found {
 		return nil
@@ -391,7 +458,64 @@ func parseLeaderView(command string, value Value, status *ReplicationGroupStatus
 		if !ValidMemberID(entry.MemberID) || !validIdentity(entry.Identity) {
 			return fmt.Errorf("%s: invalid member in progress", command)
 		}
+		var err error
+		if entry.EntryVersion, err = optionalUint(command, item, "entry_version"); err != nil {
+			return err
+		}
+		if entry.KnownFeatures, err = optionalUint(command, item, "known_features"); err != nil {
+			return err
+		}
 		status.Progress = append(status.Progress, entry)
+	}
+	return nil
+}
+
+// optionalUint returns nil for a field that is missing or NULL.
+func optionalUint(command string, value Value, name string) (*uint64, error) {
+	field, found := value.Lookup(name)
+	if !found {
+		return nil, nil
+	}
+	if err := validateReplyFields(command, value, replyField{name, replyUint, true}); err != nil {
+		return nil, err
+	}
+	if field.Kind == KindNull {
+		return nil, nil
+	}
+	number, err := field.Uint64()
+	return &number, err
+}
+
+func parsePendingChanges(command string, value Value, status *ReplicationGroupStatus) error {
+	list, found := value.Lookup("pending_changes")
+	if !found {
+		return nil
+	}
+	if err := validateReplyFields(command, value, replyField{"pending_changes", KindArray, false}); err != nil {
+		return err
+	}
+	status.PendingChanges = make([]ReplicationChange, len(list.Items))
+	for i, item := range list.Items {
+		if err := validateReplyFields(command, item, replyField{"kind", KindBulk, false}, replyField{"state", KindBulk, false}); err != nil {
+			return err
+		}
+		text := func(name string) string {
+			field, _ := item.Lookup(name)
+			return string(field.Bulk)
+		}
+		change := ReplicationChange{Kind: text("kind"), State: text("state"), MemberID: text("member_id"), Identity: text("identity"),
+			SuccessorID: text("successor_id"), SuccessorIdentity: text("successor_identity")}
+		if change.Known() {
+			var err error
+			if change.FromConfiguration, err = optionalUint(command, item, "from_configuration"); err != nil {
+				return err
+			}
+			if !ValidMemberID(change.MemberID) || !validIdentity(change.Identity) ||
+				change.Kind == "replace" && (!ValidMemberID(change.SuccessorID) || !validIdentity(change.SuccessorIdentity)) {
+				return fmt.Errorf("%s: invalid member in pending_changes", command)
+			}
+		} // Another kind can have other fields, or these with another meaning.
+		status.PendingChanges[i] = change
 	}
 	return nil
 }

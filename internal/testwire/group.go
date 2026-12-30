@@ -2,6 +2,7 @@ package testwire
 
 import (
 	"bufio"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -18,8 +19,11 @@ import (
 type Group struct {
 	// Features are reported besides those of every member.
 	Features []string
-	// Greet can replace the greeting of a member.
+	// Greet can replace the greeting of a member. An empty one closes the
+	// connection.
 	Greet func(member string) (reply string, replaced bool)
+	// TLS lets the members serve chunks:// instead of chunk://.
+	TLS *tls.Config
 	// Answer replies to a statement. The connection closes after end.
 	Answer func(member, line string) (reply string, end bool)
 
@@ -27,20 +31,24 @@ type Group struct {
 	leader string
 	term   uint64
 	lines  []string
-	uris   []string
+	uris   map[string]string
 }
 
-// ServeGroup starts the members. The first leader is a.
+// ServeGroup starts the members. The first leader is a. A third server c runs
+// too, which only MemberURI names.
 func ServeGroup(t *testing.T, group *Group) *Group {
 	t.Helper()
-	group.leader, group.term = "a", 1
-	for _, member := range []string{"a", "b"} {
+	group.leader, group.term, group.uris = "a", 1, make(map[string]string)
+	for _, member := range []string{"a", "b", "c"} {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
+		if group.TLS != nil {
+			listener = tls.NewListener(listener, group.TLS)
+		}
 		t.Cleanup(func() { listener.Close() })
-		group.uris = append(group.uris, "chunk://"+listener.Addr().String()+"/")
+		group.uris[member] = "chunk://" + listener.Addr().String() + "/"
 		go func() {
 			for {
 				conn, err := listener.Accept()
@@ -68,6 +76,7 @@ func (g *Group) serve(member string, conn net.Conn) {
 		var end bool
 		if strings.HasPrefix(line, "HELLO 3") {
 			reply = g.hello(member)
+			end = reply == ""
 		} else {
 			g.mu.Lock()
 			g.lines = append(g.lines, member+": "+line)
@@ -93,6 +102,9 @@ func (g *Group) hello(member string) string {
 		role = "leader"
 	}
 	reply := GroupHello(member, role, g.leader, g.term).Reply
+	if uri, found := g.uris[g.leader]; found {
+		reply = strings.Replace(reply, Bulk("chunks://"+g.leader+".example:4242/"), Bulk("chunks://"+Endpoint(uri)+"/"), 1)
+	}
 	list := fmt.Sprintf("*%d\r\n", 2+len(g.Features))
 	for _, feature := range g.Features {
 		list += Bulk(feature)
@@ -116,7 +128,16 @@ func (g *Group) Leads(member string) bool {
 }
 
 // URI names both members.
-func (g *Group) URI() string { return MultiURI(g.uris[0], g.uris[1]) }
+func (g *Group) URI() string { return g.MemberURI("a", "b") }
+
+// MemberURI names the members in this order.
+func (g *Group) MemberURI(members ...string) string {
+	uris := make([]string, len(members))
+	for i, member := range members {
+		uris[i] = g.uris[member]
+	}
+	return MultiURI(uris...)
+}
 
 // Lines returns the statements so far, each behind its member.
 func (g *Group) Lines() []string {
