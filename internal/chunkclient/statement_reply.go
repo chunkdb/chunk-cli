@@ -2,6 +2,7 @@ package chunkclient
 
 import (
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -16,6 +17,7 @@ const (
 	replyUint Kind = -1 - iota
 	replyInt
 	replyEpoch
+	replyScalar
 )
 
 func validateReplyFields(statement string, reply Value, fields ...replyField) error {
@@ -58,6 +60,8 @@ func matchesReplyKind(value Value, kind Kind) bool {
 		return err == nil
 	case replyEpoch:
 		return value.Kind == KindBulk && ValidEpoch(string(value.Bulk))
+	case replyScalar:
+		return slices.Contains([]Kind{KindNull, KindBool, KindInteger, KindBigNumber, KindDouble, KindBulk}, value.Kind)
 	default:
 		return value.Kind == kind
 	}

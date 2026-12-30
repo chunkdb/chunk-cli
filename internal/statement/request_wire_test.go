@@ -216,6 +216,7 @@ func TestUnsupportedStatementsAreNotSent(t *testing.T) {
 		{"request_ids", nil, []string{"--id", "a", "--retry-id", "1s", "DELETE BLOCK 0 0 FROM world"}},
 		{"request_ids", nil, []string{"--id", "a", "SHOW COMMIT"}},
 		{"request_ids", nil, []string{"--id", "a", "transaction", testwire.WriteTransactionFile(t, "SET BLOCK 0 0 IN world v = 1\n")}},
+		{"explain", []string{"block_value_lookup"}, []string{"EXPLAIN GET BLOCKS FROM world WHERE id = 7"}},
 		{"quorum_failover", nil, []string{"ALTER REPLICATION GROUP ADD MEMBER 'b'"}},
 		{"replication_apply_group", nil, []string{"--in", push("replication", testwire.Epoch), "APPLY GROUP $1"}},
 		{"replication_apply_tables", []string{"replication_apply_group"}, []string{"--in", push("replication", testwire.Epoch),

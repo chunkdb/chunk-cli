@@ -100,6 +100,8 @@ Data
   GET BLOCK, SET BLOCK, DELETE BLOCK, GET CHUNK, SET CHUNK, GET AREA [WHERE],
   GET BLOCKS, AGGREGATE CHUNK|AREA|BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES,
   SHOW TABLE STATS
+  EXPLAIN before GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE
+  shows how the read finds its blocks, without reading a chunk.
   SET | DELETE AREA, AREA AROUND or BLOCKS [WHERE] [RETURNING], SET CHUNKS
   COPY selection FROM source INTO target AT x y [z] [CLEAR ABSENT] [WHERE] [RETURNING]
   MOVE selection IN table AT x y [z] with the same options

@@ -16,9 +16,12 @@ func TestAreaWriteAndCommitRouting(t *testing.T) {
 		"COPY BLOCKS 0 0 TO 1 1 INTO world":                                   {"", ""},
 		"MOVE BLOCKS 0 0 TO 1 1 IN world AT 4 4 CLEAR ABSENT":                 {"world", ""},
 		"MOVE AREA AROUND 0 0 RADIUS 1 IN world AT 4 4 RETURNING *":           {"world", ""},
-		"SHOW COMMIT $1": {"", showCommit},
-		"RESTORE TABLE world FROM 'b' AS restored ALLOW SPLIT": {"", "RESTORE"},
-		"SET BLOCK 0 0 IN world v = 1 TAG $1 ID $2":            {"world", ""},
+		"explain GET BLOCKS FROM world WHERE v = 1":                           {"world", ""},
+		"EXPLAIN AGGREGATE AREA 0 0 TO 1 1 FROM world COUNT(*)":               {"world", ""},
+		"EXPLAIN SCAN CHUNKS FROM world":                                      {"world", ""},
+		"SHOW COMMIT $1":                                                      {"", showCommit},
+		"RESTORE TABLE world FROM 'b' AS restored ALLOW SPLIT":                {"", "RESTORE"},
+		"SET BLOCK 0 0 IN world v = 1 TAG $1 ID $2":                           {"world", ""},
 	} {
 		if table, local := routingPrefix(statement); table != want[0] || local != want[1] {
 			t.Errorf("%s: %q %q", statement, table, local)

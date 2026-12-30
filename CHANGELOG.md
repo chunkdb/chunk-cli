@@ -9,6 +9,7 @@ The current CLI uses chunkdb 2.0 protocol 3; see the server’s [compatibility p
 Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what to change in an application that used 1.x, and [Upgrade to chunkdb 2.0](https://github.com/chunkdb/chunkdb/blob/main/docs/UPGRADING.md) describes the server side.
 
 ### Added
+- Print how a read finds its blocks with EXPLAIN, in text and JSON. Check the plan, refuse the statement before sending when the server does not report `explain`, and keep index bounds that are not UTF-8. Part of chunkdb/chunkdb#493.
 - Update or delete blocks over AREA, AREA AROUND and BLOCKS and replace several chunks with SET CHUNKS. Print chunk and block counts, chunk versions and typed RETURNING rows, and check every chunk form before sending.
 - Copy blocks to another position or table with COPY and move them inside a table with MOVE, over AREA, AREA AROUND and BLOCKS. Print the counts, versions and typed RETURNING rows of the target table, route COPY by its target table, and refuse both before sending when the server does not report `area_copy`. Part of chunkdb/chunkdb#492.
 - Give a write, a transaction or a transaction file a request ID with `--id`, look its result up with SHOW COMMIT, and repeat it after an unknown outcome with `--retry-id <duration>`. The CLI still never repeats a write by default.
