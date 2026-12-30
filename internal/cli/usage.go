@@ -47,7 +47,8 @@ Options:
   --id <id>                 request ID of SET BLOCK, DELETE BLOCK, SET CHUNK,
                             a transaction file or SHOW COMMIT (1 to 64 bytes)
   --retry-id <duration>     repeat a request with an ID for this long when its
-                            outcome is unknown (default: never)
+                            outcome is unknown (default: never); with --managed
+                            also the time to find a leader before it is sent
   --out <file>              save reply bytes (such as GET CHUNK or BACKUP STREAM)
   --new-password-file <file>
                             the password of CREATE USER <name> PASSWORD and

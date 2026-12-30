@@ -50,6 +50,11 @@ func NewWatchTarget(opts Options, table string, catalog bool) (Target, error) {
 }
 
 func newTarget(opts Options, watchTable string, catalog bool, statements ...string) (Target, error) {
+	for _, statement := range statements {
+		if err := CheckAvailable(statement); err != nil {
+			return Target{}, err
+		}
+	}
 	uri, err := chunkuri.Parse(opts.URI)
 	if err != nil {
 		return Target{}, err
@@ -350,14 +355,41 @@ func HasServerReason(err error, code, reason string) bool {
 	return errors.As(err, &server) && server.Code == code && server.Keys["reason"] == reason
 }
 
-func (t Target) OpenCommand(login chunkclient.Login) (*chunkclient.Client, PrimaryLocation, error) {
+// OpenCommand opens the connection of a one-shot command or a shell. See
+// OpenUnsent for search.
+func (t Target) OpenCommand(login chunkclient.Login, search time.Duration) (*chunkclient.Client, PrimaryLocation, error) {
 	if !t.Routed() {
 		return t.Open(context.Background(), login)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	return t.OpenUnsent(ctx, login, search)
+}
+
+// OpenUnsent opens the connection for a request that no server has got yet, so
+// waiting for one cannot apply it twice. A managed group has no leader during
+// an election: when the usual attempts find none, they go on for up to search.
+func (t Target) OpenUnsent(ctx context.Context, login chunkclient.Login, search time.Duration) (*chunkclient.Client, PrimaryLocation, error) {
+	deadline := time.Now().Add(search)
 	attempt := 0
-	return t.openWithRetry(ctx, login, &attempt)
+	client, location, err := t.openWithRetry(ctx, login, &attempt)
+	if t.group == nil || search <= 0 {
+		return client, location, err
+	}
+	limited, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	var unavailable *DiscoveryError
+	for errors.As(err, &unavailable) && RetryPause(limited, attempt) == nil {
+		next, found, failure := t.Open(limited, login)
+		if failure != nil && limited.Err() != nil {
+			break // The sweep was cut short. The one before says more.
+		}
+		client, location, err = next, found, failure
+	}
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return client, location, err
 }
 
 func Dial(ctx context.Context, opts Options, endpoint chunkuri.Parsed, login chunkclient.Login) (*chunkclient.Client, error) {

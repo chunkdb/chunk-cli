@@ -34,21 +34,24 @@ func TestReplicationGroupWire(t *testing.T) {
 
 func TestArchiveStatusWire(t *testing.T) {
 	flags := testwire.Map("enabled", "*0\r\n", "compat", ":0\r\n", "ro_compat", ":0\r\n", "incompat", ":0\r\n")
+	txn := ":7\r\n"
 	status := func(mode, lastError, revision string, extra ...string) string {
-		archive := testwire.Map("mode", testwire.Bulk(mode), "last_seal_ms", ":123\r\n", "error", lastError,
+		archive := testwire.Map("mode", testwire.Bulk(mode), "last_seal_ms", ":123\r\n", "last_txn", txn, "error", lastError,
 			"staged_bytes", ":9007199254740992\r\n", "tables", "*1\r\n"+testwire.Map(append([]string{"name", testwire.Bulk("world"), "revision", revision}, extra...)...))
 		return testwire.Map("version", testwire.Bulk("2.0"), "uptime_ms", ":456\r\n", "read_only", "#f\r\n",
 			"directory", flags, "tables", "*0\r\n", "fenced", "*0\r\n", "activation_pending", "#f\r\n", "archive", archive)
 	}
 	checkAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":5\r\n"),
-		"archive:\n  mode = dir\n  last_seal_ms = 123\n  error = NULL\n  staged_bytes = 9007199254740992\n  tables:\n    1) name = world, revision = 5",
-		`"archive":{"mode":"dir","last_seal_ms":123,"error":null,"staged_bytes":"9007199254740992","tables":[{"name":"world","revision":5}]}`)
+		"archive:\n  mode = dir\n  last_seal_ms = 123\n  last_txn = 7\n  error = NULL\n  staged_bytes = 9007199254740992\n  tables:\n    1) name = world, revision = 5",
+		`"archive":{"mode":"dir","last_seal_ms":123,"last_txn":7,"error":null,"staged_bytes":"9007199254740992","tables":[{"name":"world","revision":5}]}`)
 	checkAdminReply(t, "SHOW STATUS", status("command", testwire.Bulk("shipping failed"), ":0\r\n"),
 		"error = shipping failed", `"error":"shipping failed"`)
 	checkBadAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":-1\r\n"), "invalid or missing revision")
 	checkAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":5\r\n", "time_bound_ms", ":124\r\n"),
 		"revision = 5, time_bound_ms = 124", `"revision":5,"time_bound_ms":124`)
 	checkBadAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":5\r\n", "time_bound_ms", "_\r\n"), "invalid time_bound_ms")
+	txn = "_\r\n"
+	checkBadAdminReply(t, "SHOW STATUS", status("dir", "_\r\n", ":5\r\n"), "invalid or missing last_txn")
 }
 
 func TestDamageReportWire(t *testing.T) {

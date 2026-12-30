@@ -352,12 +352,59 @@ func TestSynchronousGroupStatusWire(t *testing.T) {
 	checkBadAdminReply(t, statement, testwire.Map(fields...), "failures_tolerated")
 }
 
-func TestRepeatWriteOnNewLeader(t *testing.T) {
-	hello := func(member, role, leader string, term uint64) testwire.Exchange {
-		greeting := testwire.GroupHello(member, role, leader, term)
-		greeting.Reply = strings.Replace(greeting.Reply, "*2\r\n"+testwire.Bulk("failover"), "*3\r\n"+testwire.Bulk("request_ids")+testwire.Bulk("failover"), 1)
-		return greeting
+// groupHelloWithIDs is the greeting of a group member that takes request IDs.
+func groupHelloWithIDs(member, role, leader string, term uint64) testwire.Exchange {
+	greeting := testwire.GroupHello(member, role, leader, term)
+	greeting.Reply = strings.Replace(greeting.Reply, "*2\r\n"+testwire.Bulk("failover"), "*3\r\n"+testwire.Bulk("request_ids")+testwire.Bulk("failover"), 1)
+	return greeting
+}
+
+func TestRequestWithIDWaitsForElection(t *testing.T) {
+	const write = "SET BLOCK 0 0 IN world v = 7"
+	// One more sweep than the usual search makes, then a leader.
+	election := func(sweeps int, then ...[]testwire.Exchange) [][]testwire.Exchange {
+		var sessions [][]testwire.Exchange
+		for range sweeps {
+			sessions = append(sessions, []testwire.Exchange{groupHelloWithIDs("a", "candidate", "", 1), {}})
+		}
+		return append(sessions, then...)
 	}
+	leader := groupHelloWithIDs("a", "leader", "a", 2)
+	file := testwire.WriteTransactionFile(t, write+"\n")
+	for _, tc := range []struct {
+		name     string
+		retry    string
+		command  []string
+		sessions [][]testwire.Exchange
+		code     int
+		want     string
+	}{
+		// The repeats still get their full time after a search of a second.
+		{"write", "2s", []string{write}, election(7, testwire.Conversation(leader, testwire.Sent(idWrite, "", "a")),
+			testwire.Conversation(leader, testwire.Sent(idWrite, ":42\r\n", "a"))), 0, "42\n"},
+		{"transaction", "3s", []string{"transaction", file}, election(7, testwire.Conversation(leader, testwire.Sent("BEGIN ID $1", "+OK\r\n", "a"),
+			testwire.Sent(write, "_\r\n"), testwire.Sent("COMMIT", commitMap("7", "world", ":42\r\n")))), 0, "txn = 7"},
+		{"no leader in time", "1500ms", []string{write}, election(7), 1, "no serving replication leader"},
+		{"no leader for the transaction", "1500ms", []string{"transaction", file}, election(7), 1, "no serving replication leader"},
+		{"without --retry-id", "", []string{write}, election(6), 1, "no serving replication leader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := []string{"--managed", "--id", "a"}
+			if tc.retry != "" {
+				args = append(args, "--retry-id", tc.retry)
+			}
+			started := time.Now()
+			code, out, failure := runSessions(t, "", tc.sessions, append(args, tc.command...)...)
+			if code != tc.code || !strings.Contains(out+failure, tc.want) || code != 0 && out != "" || time.Since(started) > 3500*time.Millisecond {
+				t.Fatal(code, out, failure, time.Since(started))
+			}
+		})
+	}
+}
+
+func TestRepeatWriteOnNewLeader(t *testing.T) {
+	hello := groupHelloWithIDs
 	const pending = "-ERR OUTCOME_UNKNOWN stage=replication_quorum reason=leader_changed the next leader decides\r\n"
 	first, firstDone := testwire.ServeExchanges(t, [][]testwire.Exchange{
 		testwire.Conversation(hello("a", "leader", "a", 1), testwire.Sent(idWrite, pending, "a")), {hello("a", "follower", "b", 2)}})

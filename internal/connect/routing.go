@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/cql"
@@ -11,6 +12,15 @@ const (
 	showGroup    = "SHOW REPLICATION GROUP"
 	showCommit   = "SHOW COMMIT"
 )
+
+// CheckAvailable refuses the statements that only the members of a replication
+// group send to each other.
+func CheckAvailable(statement string) error {
+	if verb, _ := cql.Word(statement); strings.EqualFold(verb, "REPLICATION") {
+		return errors.New("statements between group members are not available in this client")
+	}
+	return nil
+}
 
 // routingPrefix recognizes a table or node-local command from the statement
 // prefix. Writes also need a check for an epoch-specific version guard.
@@ -54,7 +64,7 @@ func routingPrefix(statement string) (table, local string) {
 	case equal(verb, "COMPACT") && equal(second, "TOMBSTONES"):
 		table, _ = cql.Word(tail)
 		return table, ""
-	case equal(verb, "HELLO"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"), equal(verb, "REPLICATION"),
+	case equal(verb, "HELLO"), equal(verb, "CANCEL"), equal(verb, "KILL"), equal(verb, "APPLY"),
 		equal(verb, "PROMOTE"), equal(verb, "RELOAD"), equal(verb, "FLUSH"),
 		equal(verb, "BACKUP"), equal(verb, "RESTORE"), equal(verb, "RECOVER"):
 		return "", verb

@@ -19,8 +19,12 @@ Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what
 - Join a durable slot as a member with `watch --member`, print the assignment, qualify ACKs by generation and reuse the returned connection to refresh projections and rejoin after rebalance. Part of chunkdb/chunkdb#151.
 - Print the `replication` cut of BACKUP TO on a replication group member: the group, the member and the last log entry that the backup holds. Part of chunkdb/chunkdb#485.
 
+- Validate and print `last_txn` of the WAL archive in SHOW STATUS, the last transaction that the last seal covers. Request IDs and transactions over several tables work while archiving is on, so the CLI no longer knows the reason `archive_enabled`. Part of chunkdb/chunkdb#488.
+- With `--managed`, search for a leader for up to the time of `--retry-id` before a request with an ID is sent. Earlier builds gave up after about a second of an election. Part of chunkdb/chunkdb#488.
+
 ### Changed
-- Follow a replication group whose members change. Check the group ID and genesis across logins, tell members apart by `identity`, print the member list with the highest `configuration_index` in `group`, and ignore the term of a removed member. Print `replaces`, `failures_tolerated` and the `identity`, `connected` and `applied_index` of each member in `progress`. Managed groups need a server that reports member identities: `roster_digest`, `peer_user` and `REPLICATION FETCH term index` are gone. Part of chunkdb/chunkdb#485.
+- Follow a replication group whose members change. Check the group ID and genesis across logins, tell members apart by `identity`, print the member list with the highest `configuration_index` in `group`, and ignore the term of a removed member. Print `replaces`, `failures_tolerated` and the `identity`, `connected` and `applied_index` of each member in `progress`. Managed groups need a server that reports member identities: `roster_digest` and `peer_user` are gone.
+- Refuse the `REPLICATION` statements, which only the members of a group send to each other, before sending. Part of chunkdb/chunkdb#488. Part of chunkdb/chunkdb#485.
 - Print the transaction and table versions of a COMMIT that wrote several tables. Earlier builds reported such a commit as an error.
 - Print `txn` and `txn_tables` of commits over several tables in change, chunks and replication events, and accept tags in replication events.
 - Refuse area writes, request IDs, APPLY GROUP, maintenance pushes and ALTER REPLICATION GROUP before sending when the server does not report the feature.

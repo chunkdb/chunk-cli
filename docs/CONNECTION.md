@@ -95,7 +95,7 @@ In `voters`, `incoming_voters` and `learners`, `role` is the member's own report
 
 `--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
 The CLI checks the group ID and genesis across logins. The members can change under an open shell or watch. A seed that the group has removed reports the role `removed`, and the CLI does not take its term as the term of the group. Take such an address out of your seeds. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
-If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. Ctrl-C interrupts these waits.
+If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. With [`--retry-id`](TRANSACTIONS.md#request-ids), the search before a request with an ID is sent goes on for up to that time. Ctrl-C interrupts these waits.
 An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`.
 `IF VERSION` works with `--managed` because members of a group share table epochs and versions.
 
@@ -128,8 +128,6 @@ Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or A
 - Each member entry has `member_id`, `identity` and `endpoint`. A member that takes the vote of another one also has `replaces` with the identity of that voter.
 - `mode` is `synchronous` when the leader also takes writes to tables, and `membership` otherwise. A synchronous member adds `durable_index`, `applied_durable_index` and, on the leader, `progress` and `failures_tolerated`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop.
 
-For peer diagnostics, open a dedicated single-address shell with verified TLS and `--channel-binding require`. A successful `REPLICATION HELLO` reserves that connection for peer traffic until it closes. Pass the binary member record of the sender with `--in member.bin REPLICATION HELLO 'group' 'identity' 'genesis' $1`. The CLI sends peer statements as raw CQL and does not build the record. Follow the [peer protocol](https://github.com/chunkdb/chunkdb/blob/main/docs/protocol/replication-group.md) for the record and for `REPLICATION FETCH SNAPSHOT` and `REPLICATION FETCH TREE`.
-
 ## Several addresses for one table
 
 Put comma-separated addresses in the URI authority, or append addresses with repeated `--endpoint <host[:port]>` flags.
@@ -147,7 +145,7 @@ Other commands use `--table`, then the URI path, then the table named by a data 
 The shell requires an explicit routing table. A transaction file can infer it from its statements. Data statements on a routed connection must name the same table.
 Use a single address for transactions spanning several tables.
 Read and write at one direct address for `IF VERSION`. A different primary can report the same number for another table epoch. Without `--managed`, the CLI rejects routed version guards, including parameterized ones.
-Routed connections reject node-local commands, including from the shell. With `--managed`, `SHOW REPLICATION GROUP` and WATCH CATALOG are also available. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW REPLICATION GROUP, REPLICATION HELLO, REPLICATION FETCH, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
+Routed connections reject node-local commands, including from the shell. With `--managed`, `SHOW REPLICATION GROUP` and WATCH CATALOG are also available. Use a single address for `hello`, SHOW CONNECTIONS, CANCEL, KILL CONNECTION, SHOW STATUS, SHOW APPLIED CATALOG, SHOW REPLICATION GROUP, SHOW METRICS, RELOAD TLS, FLUSH WAL, BACKUP, RESTORE TABLE, RECOVER TABLE, PROMOTE TABLE, APPLY and WATCH CATALOG.
 A single-address URI keeps its direct connection behavior.
 
 For each address the CLI logs in with HELLO 3 and checks the advertised `failover` capability and replication metadata.
