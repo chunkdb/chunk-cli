@@ -57,7 +57,7 @@ A commit that wrote several tables prints its transaction and a revision for eac
 | --- | --- | --- |
 | `CONFLICT reason=chunk_changed` | COMMIT with writes finds that a block you read or edited now differs, or a whole-chunk dependency has a newer revision | Run the transaction again from `BEGIN` |
 | `CONFLICT reason=snapshot_busy` | A table you use was busy or its revision advanced while the server captured the snapshot | Run the transaction again from `BEGIN` |
-| `INVALID_ARGUMENT` on a write to a second table or on its COMMIT | The server is older, or lacks the `commit_groups` feature, or archives its WAL | Write one table per transaction, or run `ENABLE FEATURE 'commit_groups'` |
+| `INVALID_ARGUMENT` on a write to a second table or on its COMMIT | The server is older, or lacks the `commit_groups` feature | Write one table per transaction, or run `ENABLE FEATURE 'commit_groups'` |
 | One-shot transaction refused | You send `BEGIN`, `COMMIT` or `ROLLBACK` outside the shell | Use `shell` |
 | Statement refused | You use an unsupported statement inside a transaction | Roll back before running it |
 
@@ -87,6 +87,8 @@ chunk-cli --uri "$CHUNKDB_URI" --id "$(uuidgen)" --retry-id 30s transaction chan
 `--id` adds `ID $n` as the last clause of SET BLOCK, DELETE BLOCK, SET CHUNK or BEGIN. In the shell, put it before the statement, as in `--id order-17 BEGIN`. For a binary ID, write the clause yourself and pass the file with `--in`.
 
 `--retry-id <duration>` repeats the request with the same ID after `OUTCOME_UNKNOWN` or a lost reply. It is off by default. The CLI connects again for each repeat and stops when the duration ends, or at half of the server's `limits.request_id_window_ms`. If the outcome is still unknown, it exits 5. With several addresses for one table it repeats only on the same primary. With `--managed` it follows the leader.
+
+With `--managed`, the search for a leader before the request is sent can also take this long, so the command waits for the end of an election. This time does not shorten the time for repeats. If no leader appears, nothing was sent and the CLI exits 1.
 
 - A repeated write prints the first revision. With RETURNING, `rows` is null.
 - A repeated transaction file prints the replies of the run that applied and the result of its commit.

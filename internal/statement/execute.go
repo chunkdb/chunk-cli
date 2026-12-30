@@ -27,6 +27,9 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "WATCH") {
 		return errors.New("WATCH streams use chunk-cli watch <table> or chunk-cli watch --catalog, outside the shell")
 	}
+	if err := connect.CheckAvailable(statement); err != nil {
+		return err
+	}
 	inTxn := txn != nil && txn.open
 	if txn != nil {
 		defer func() { err = txn.ended(session.Client, statement, err) }()

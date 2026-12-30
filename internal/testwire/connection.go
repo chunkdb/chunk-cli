@@ -24,7 +24,7 @@ func ConnectAgain(opts connect.Options, term cliout.Console) (*chunkclient.Clien
 	if err != nil {
 		return nil, nil, err
 	}
-	client, endpoint, err := target.OpenCommand(login)
+	client, endpoint, err := target.OpenCommand(login, 0)
 	return client, func() (*chunkclient.Client, error) {
 		return connect.Dial(context.Background(), opts, endpoint.URI, login)
 	}, err

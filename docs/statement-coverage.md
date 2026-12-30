@@ -6,7 +6,7 @@ This audit covers chunkdb `fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228` from `origi
 
 The baseline predates area writes, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT and synchronous groups. Their rows describe servers that report the named HELLO feature.
 
-Use a single endpoint for all `IF VERSION` guards, connection IDs and peer commands. See [address selection](CONNECTION.md#several-addresses-for-one-table).
+Use a single endpoint for all `IF VERSION` guards and connection IDs. See [address selection](CONNECTION.md#several-addresses-for-one-table).
 
 ## Statements
 
@@ -48,7 +48,6 @@ Use a single endpoint for all `IF VERSION` guards, connection IDs and peer comma
 | `WATCH CATALOG [AFTER epoch revision]`<br>`WATCH table REPLICATION [AFTER epoch revision]` | [`watch --catalog` / `watch table --replication`][watch], with `--after` |
 | `SHOW REPLICATION GROUP` | Statement → [managed group status][group]. `group` adds roles observed across seeds. |
 | `ALTER REPLICATION GROUP ADD MEMBER 'id'`<br>`ALTER REPLICATION GROUP REMOVE MEMBER 'id'` | Statement with [`--managed`](CONNECTION.md#managed-replication-groups) → [executor][exec]. |
-| `REPLICATION HELLO 'group' 'identity' 'genesis' $1`<br>`REPLICATION FETCH SNAPSHOT term index [OFFSET bytes]`<br>`REPLICATION FETCH TREE 'digest' [FILE offset] [OFFSET bytes] [LIMIT bytes]` | Raw CQL in a [dedicated shell](CONNECTION.md#one-members-view). The CLI has no peer synchronization helper. |
 | `APPLY $1`<br>`APPLY CATALOG $1`<br>`SHOW APPLIED CATALOG` | Statement at one endpoint, with `--in push.resp` for APPLY → [reply dispatch][dispatch]. See [Feed](FEED.md). |
 | `APPLY GROUP $1 [$2 ...]` | Statement at one endpoint with a push file for each parameter, on a server with `replication_apply_group`, and `replication_apply_tables` for pushes of several epochs → [reply dispatch][dispatch]. The baseline [refuses it][apply-unavailable]. See [Feed](FEED.md). |
 | `CREATE USER [IF NOT EXISTS] name VERIFIER literal/$n [MANAGES USERS] [REQUIRE CHANNEL BINDING]`<br>`ALTER USER name VERIFIER literal/$n`, `ADD VERIFIER literal/$n`, `DROP OLD VERIFIER`, `[NO] MANAGES USERS`, `[NO] REQUIRE CHANNEL BINDING`, `LIMIT max_connections=n, statements_per_sec=n` (either or both)<br>`DROP USER [IF EXISTS] name` | Statement. [`PASSWORD` / `ADD PASSWORD`][password] sends the corresponding verifier |
@@ -87,7 +86,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | SHOW TABLES bulk-name array<br>SHOW USERS maps with `name`, `manages_users`, `requires_channel_binding`, `verifiers`, `grants`, `server_rights`<br>SHOW METRICS bulk Prometheus text | [Administrative validators][admin] and [formatter][output]. |
 | SHOW CONNECTIONS maps with `id`, `user`, `peer`, `state`, `statement`, nullable `progress` (file and byte counters, with `chunks_done` and `chunks_total` for an index build)<br>CANCEL and KILL Boolean maps with optional `reason=self_kill` | [Administrative validators][admin] and [formatter][output]. |
 | SHOW TABLE STATS map with epoch/frontier, geometry, present block/population/tombstone counts, floors, load/cache/history/transaction counts, files and byte counts by class, slot/watch/feed counts and nullable WAL archive occupancy/state | [Stats decoder][stats] and [formatter][output]. |
-| SHOW STATUS version, uptime, read-only, directory and table feature maps, activation status, fences, table roles, epochs, `applied_catalog` and optional archive detail | [Status validator][status] and [formatter][output]. |
+| SHOW STATUS version, uptime, read-only, directory and table feature maps, activation status, fences, table roles, epochs, `applied_catalog` and optional archive detail with `last_txn` | [Status validator][status] and [formatter][output]. |
 | SHOW MIGRATIONS records `{name,applied_ms,user,statement,outcome,steps}`, nullable user and steps | [Migration list][migrations-list] and [administrative validators][admin]. |
 | CHECK TABLE `{chunks,damaged}` with `{chunk,file,code,detail}` records<br>BACKUP TO `{tables,files,bytes,cuts}` with `{table,epoch,revision}` cuts and, with SKIP DAMAGED, damage records that also name the table. On a replication group member also `replication {group_id,member_id,term,index}` | [Administrative validators][admin] and [formatter][output]. |
 | BACKUP STREAM `+BACKUP STREAM` then bounded nonempty bulk payloads plus an empty bulk terminator | [Stream writer][backup] validates archive headers, checksums, trailer and terminator before publishing the local file. Prints file and summary. |
@@ -168,14 +167,14 @@ OK
 [migrations]: ../internal/statement/migrations.go#L186
 [txn]: ../internal/statement/transaction.go#L58
 [txn-file]: ../internal/statement/transaction_file.go#L63
-[slots]: ../internal/chunkclient/features.go#L195
+[slots]: ../internal/chunkclient/features.go#L196
 [watch]: ../internal/watch/options.go#L114
 [watch-area]: ../internal/watch/area_input.go#L44
 [consume]: ../internal/watch/watch.go#L344
 [password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
 [login]: ../internal/chunkclient/client.go#L213
-[hello-output]: ../internal/connect/connection.go#L390
+[hello-output]: ../internal/connect/connection.go#L422
 [resp]: ../internal/chunkclient/resp.go#L169
 [output]: ../internal/output/value.go#L120
 [hello-reader]: ../internal/chunkclient/client.go#L301
@@ -185,7 +184,7 @@ OK
 [form]: ../internal/chunkclient/chunk_section_values.go#L56
 [page]: ../internal/read/area_page.go#L237
 [schema-reader]: ../internal/chunkclient/schema.go#L220
-[stats]: ../internal/chunkclient/features.go#L127
+[stats]: ../internal/chunkclient/features.go#L128
 [status]: ../internal/chunkclient/features.go#L23
 [start-watch]: ../internal/watch/member.go#L26
 [position]: ../internal/chunkclient/watch.go#L86

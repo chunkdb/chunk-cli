@@ -121,7 +121,6 @@ Feeds
   APPLY $1, APPLY CATALOG $1, SHOW APPLIED CATALOG
   APPLY GROUP $1 [$2 ...] applies one commit, also over several tables.
   SHOW REPLICATION GROUP reports the local member's state.
-  REPLICATION HELLO and REPLICATION FETCH use a dedicated single-address shell.
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
   Use --channel <name> to select commits by their published message channel.
   Use watch <table> --replication for WATCH REPLICATION.

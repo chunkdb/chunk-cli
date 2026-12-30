@@ -117,7 +117,15 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 	var refusal error
 	for attempt := 0; ; attempt++ {
 		var output transactionOutput
-		client, location, err := target.Open(ctx, login)
+		var client *chunkclient.Client
+		var location connect.PrimaryLocation
+		var err error
+		search := attempt == 0 && opts.RetryID > 0
+		if search {
+			client, location, err = target.OpenUnsent(ctx, login, opts.RetryID)
+		} else {
+			client, location, err = target.Open(ctx, login)
+		}
 		if err == nil {
 			info, started := client.Info(), time.Now()
 			err = connect.Call(ctx, client, func() error { return unit.run(client, false, &output) })
@@ -152,7 +160,7 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 			return output.print(stdout)
 		}
 		var unavailable *connect.DiscoveryError
-		if attempt < limit && errors.As(err, &unavailable) {
+		if attempt < limit && !search && errors.As(err, &unavailable) {
 			if err := connect.RetryPause(ctx, attempt); err != nil {
 				return err
 			}

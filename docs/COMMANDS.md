@@ -46,7 +46,7 @@ chunk-cli help
 | `--in <file>` or `--in <n>=<file>` | Supply binary parameter `$1`, or `$n`; repeat for several, numbered from `$1` without a gap, up to `$65535`; a file name that starts with digits and `=` needs `./` in front |
 | `--in-null <n>` | Supply NULL as parameter `$n`; can be mixed with numbered files |
 | `--id <id>` | Request ID of SET BLOCK, DELETE BLOCK, SET CHUNK, a transaction or SHOW COMMIT, 1 to 64 bytes. The CLI adds the `ID $n` clause. See [Request IDs](TRANSACTIONS.md#request-ids). |
-| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. Off by default. |
+| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. With `--managed`, also search this long for a leader before the request is sent. Off by default. |
 | `--out <file>` | Write reply bytes to a file |
 | `--new-password-file <file>` | Read the new password for CREATE USER PASSWORD or ALTER USER [ADD] PASSWORD |
 
@@ -350,7 +350,7 @@ For connection state, see [Transactions](TRANSACTIONS.md).
 `SHOW STATUS` reports the server `version`, `uptime_ms`, `read_only`, the directory's and each table's enabled features with raw unsigned `compat`, `ro_compat` and `incompat` masks, each table's `state`, `reason`, `role` and `epoch`, the `fenced` tables, and `activation_pending`.
 State `frozen` identifies a fenced table whose durable slot frontier stopped. The reason says what stopped it.
 It requires `MONITOR` or `ADMIN` on `*`.
-When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
+When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, `last_txn`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
 `ENABLE FEATURE '<name>'` explicitly enables a registered feature for the directory and its affected tables; it requires `ADMIN` on `*`, and activation can change which server versions can open the data.
 `SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `present_blocks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
 `present_blocks` counts occupied block positions, including those with zero or NULL values. The server publishes the chunk and present-block counts together when a transaction commits.
@@ -412,7 +412,6 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
-| REPLICATION HELLO, REPLICATION FETCH SNAPSHOT, REPLICATION FETCH TREE | Raw statements in a [dedicated peer shell](CONNECTION.md#one-members-view) on one endpoint. Use `--in` for the member record of HELLO. |
 | CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE and DROP take IF EPOCH. SHOW SLOTS accepts ON and PREFIX. See [Feed](FEED.md). |
 | APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). APPLY GROUP takes one push file for each table of a transaction. |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |

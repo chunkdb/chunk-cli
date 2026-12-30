@@ -344,11 +344,32 @@ func TestMultiAddressRoutesDeleteByFrom(t *testing.T) {
 	testwire.Wait(t, primaryDone)
 }
 
+func TestStatementsBetweenGroupMembersAreRefused(t *testing.T) {
+	const refusal = "statements between group members are not available in this client"
+	statements := []string{"REPLICATION HELLO 'g' 'm' 'h' $1", "replication\tfetch SNAPSHOT 1 1", "REPLICATION FETCH TREE 'd'",
+		"REPLICATION VOTE 'i' 1 0 0 'p'", "REPLICATION APPEND 'i' 1 0 0 'p' 0"}
+	for _, statement := range statements {
+		for _, flags := range [][]string{{"--uri", "chunk://127.0.0.1:1/"}, {"--uri", "chunk://127.0.0.1:1,127.0.0.1:2/world"}, {"--uri", "chunk://127.0.0.1:1/", "--managed"}} {
+			var out, failure bytes.Buffer
+			if code := cli.Run(append(flags, statement), nil, &out, &failure); code != 1 || out.Len() != 0 || !strings.Contains(failure.String(), refusal) {
+				t.Fatal(statement, code, out.String(), failure.String())
+			}
+		}
+	}
+	uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{{Command: "PING", Reply: "+PONG\r\n"}, {}}})
+	var out, failure bytes.Buffer
+	code := cli.Run([]string{"--uri", uri, "shell"}, strings.NewReader(strings.Join(statements, "\n")+"\nPING\nquit\n"), &out, &failure)
+	if code != 0 || !strings.Contains(out.String(), "PONG\n") || strings.Count(failure.String(), refusal) != len(statements) {
+		t.Fatal(code, out.String(), failure.String())
+	}
+	testwire.Wait(t, done)
+}
+
 func TestMultiAddressRejectsNodeLocalCommands(t *testing.T) {
 	statements := []string{
 		"CANCEL 17", "kill\tconnection 17", "SHOW CONNECTIONS", "SHOW STATUS", "SHOW METRICS", "SHOW APPLIED CATALOG",
 		"RELOAD TLS", "FLUSH WAL", "PROMOTE TABLE world", "RECOVER TABLE world",
-		"SHOW REPLICATION GROUP", "REPLICATION HELLO 'g' 'm' 'h' $1", "REPLICATION FETCH SNAPSHOT 1 1",
+		"SHOW REPLICATION GROUP",
 		"SET BLOCK 0 0 IN world v = 8 IF VERSION 9", "DELETE BLOCK 0 0 FROM world IF VERSION 9",
 		"APPLY $1", "BACKUP STREAM", "RESTORE TABLE world FROM 'backup'",
 	}
