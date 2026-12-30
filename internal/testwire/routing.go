@@ -33,17 +33,14 @@ func GroupMember(member string, extra ...string) string {
 }
 
 func GroupFields(member, role, leader string, term uint64) []string {
-	writes, elections, endpoint := "#t\r\n", "#f\r\n", ""
+	writes, endpoint := "#t\r\n", ""
 	if role == "leader" {
 		writes = "#f\r\n"
-	}
-	if role == "" || role == "fenced" {
-		elections = "#t\r\n"
 	}
 	if leader != "" {
 		endpoint = "chunks://" + leader + ".example:4242/"
 	}
-	fields := []string{"state", Bulk("bootstrapped"), "writes_fenced", writes, "elections_fenced", elections,
+	fields := []string{"state", Bulk("bootstrapped"), "writes_fenced", writes,
 		"group_id", Bulk(Epoch), "member_id", Bulk(member), "identity", Bulk(MemberIdentity(member)),
 		"genesis", Bulk(strings.Repeat("b", 64)), "configuration_index", ":1\r\n"}
 	if role != "" {

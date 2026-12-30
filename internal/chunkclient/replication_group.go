@@ -1,7 +1,9 @@
 package chunkclient
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkuri"
@@ -16,7 +18,7 @@ type GroupIdentity struct {
 // bootstrapped for a member of a group, or waiting or joining for a server
 // that looks for its group and says why in Reason. Identity belongs to one data
 // directory, so a member with a new disk has another one under the same
-// MemberID. Role stays empty on a member without election admission. Later
+// MemberID. A member with the role fenced has failed. Later
 // servers can report other states and roles, which serve nothing here.
 type ReplicationGroup struct {
 	GroupIdentity
@@ -26,20 +28,25 @@ type ReplicationGroup struct {
 	LeaderEndpoint            chunkuri.Endpoint
 	Term                      uint64
 	// ConfigurationIndex rises with each committed change of the members.
-	ConfigurationIndex            uint64
-	WritesFenced, ElectionsFenced bool
+	ConfigurationIndex uint64
+	WritesFenced       bool
 }
 
 // Serving reports a leader that admits writes in its term.
 func (g ReplicationGroup) Serving() bool {
 	return g.State == "bootstrapped" && g.Role == "leader" && g.LeaderID == g.MemberID &&
-		g.Term != 0 && !g.WritesFenced && !g.ElectionsFenced
+		g.Term != 0 && !g.WritesFenced
 }
 
 // ReplicationMember is one entry of the member lists. Replaces is the identity
 // of the voter whose vote this member takes, or empty.
 type ReplicationMember struct {
 	MemberID, Identity, Endpoint, Replaces string
+}
+
+// CompareMembers orders members by member ID and then by identity.
+func CompareMembers(a, b ReplicationMember) int {
+	return cmp.Or(strings.Compare(a.MemberID, b.MemberID), strings.Compare(a.Identity, b.Identity))
 }
 
 // ReplicationPosition identifies a committed log entry by term and index.
@@ -57,8 +64,6 @@ type ReplicationGroupStatus struct {
 	// ID. Only the leader reports it.
 	Joining []ReplicationMember
 	Commit  *ReplicationPosition
-	// Mode is synchronous: a quorum confirms every write.
-	Mode string
 	// DurableIndex and AppliedDurableIndex are the synced ends of the log and
 	// of the tables.
 	DurableIndex, AppliedDurableIndex *uint64
@@ -152,7 +157,7 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 	case "bootstrapped":
 	default:
 		// The server is in no group, or its state is newer than this client.
-		group.WritesFenced, group.ElectionsFenced = true, true
+		group.WritesFenced = true
 		for _, field := range []struct {
 			name string
 			dst  *string
@@ -166,12 +171,11 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 		}
 		return group, nil
 	}
-	if err := validateReplyFields(command, value, replyField{"writes_fenced", KindBool, false}, replyField{"elections_fenced", KindBool, false}); err != nil {
+	if err := validateReplyFields(command, value, replyField{"writes_fenced", KindBool, false}); err != nil {
 		return group, err
 	}
 	writes, _ := value.Lookup("writes_fenced")
-	elections, _ := value.Lookup("elections_fenced")
-	group.WritesFenced, group.ElectionsFenced = writes.Bool, elections.Bool
+	group.WritesFenced = writes.Bool
 	if err := validateReplyFields(command, value, replyField{"group_id", replyEpoch, false}, replyField{"member_id", KindBulk, false},
 		replyField{"identity", replyEpoch, false}, replyField{"genesis", KindBulk, false}, replyField{"configuration_index", replyUint, false}); err != nil {
 		return group, err
@@ -191,7 +195,7 @@ func parseGroupIdentity(command string, value Value) (ReplicationGroup, error) {
 		group.Term, _ = term.Uint64()
 	}
 	if !election {
-		if !group.WritesFenced || !group.ElectionsFenced {
+		if !group.WritesFenced {
 			return group, fmt.Errorf("%s: missing election fields", command)
 		}
 		return group, nil
@@ -225,8 +229,10 @@ func knownRole(role string) bool {
 	return false
 }
 
-// parseGroupMembers reads a list in ascending member ID order. During a
-// replacement two entries can share a member ID, so only the identity is a key.
+// parseGroupMembers reads a list of members. During a replacement two entries
+// can share a member ID, so only the identity is a key. The lists of a
+// configuration are in ascending member ID order. The servers in joining have
+// asked by themselves and come in any order.
 func parseGroupMembers(command, key string, list Value) ([]ReplicationMember, error) {
 	if len(list.Items) > maxGroupMembers {
 		return nil, fmt.Errorf("%s: too many %s", command, key)
@@ -247,8 +253,10 @@ func parseGroupMembers(command, key string, list Value) ([]ReplicationMember, er
 			}
 			member.Replaces = string(replaces.Bulk)
 		}
-		ordered := i == 0 || member.MemberID > members[i-1].MemberID ||
-			member.MemberID == members[i-1].MemberID && member.Identity > members[i-1].Identity
+		ordered := i == 0 || CompareMembers(members[i-1], member) < 0
+		if key == "joining" {
+			ordered = !slices.ContainsFunc(members[:i], func(other ReplicationMember) bool { return other.Identity == member.Identity })
+		}
 		if !ordered || !ValidMemberID(member.MemberID) || !validIdentity(member.Identity) || member.Endpoint == "" ||
 			member.Replaces == member.Identity {
 			return nil, fmt.Errorf("%s: invalid member %d in %s", command, i, key)
@@ -297,7 +305,7 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 			}
 		}
 	}
-	if err := parseSynchronousStatus(command, value, status); err != nil {
+	if err := parseLeaderView(command, value, status); err != nil {
 		return nil, err
 	}
 	// A joint configuration can list a voter in both voting sets. A learner
@@ -331,6 +339,7 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 		if status.Joining, err = parseGroupMembers(command, "joining", waiting); err != nil {
 			return nil, err
 		}
+		slices.SortFunc(status.Joining, CompareMembers)
 	}
 	// A removed member is in no set. A fenced one can be either. A joining one
 	// does not have the log of its group yet.
@@ -342,15 +351,9 @@ func ParseReplicationGroup(value Value) (*ReplicationGroupStatus, error) {
 	return status, nil
 }
 
-// parseSynchronousStatus reads the durable positions and the leader's view of
+// parseLeaderView reads the durable positions and the leader's view of
 // the other members.
-func parseSynchronousStatus(command string, value Value, status *ReplicationGroupStatus) error {
-	if mode, found := value.Lookup("mode"); found {
-		if err := validateReplyFields(command, value, replyField{"mode", KindBulk, false}); err != nil {
-			return err
-		}
-		status.Mode = string(mode.Bulk)
-	}
+func parseLeaderView(command string, value Value, status *ReplicationGroupStatus) error {
 	for _, field := range []struct {
 		name string
 		dst  **uint64

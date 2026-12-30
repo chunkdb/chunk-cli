@@ -90,11 +90,11 @@ chunk-cli --uri "$GROUP_URI" --managed shell
 chunk-cli --uri "$GROUP_URI" --managed watch world
 ```
 
-The result includes the members from `SHOW REPLICATION GROUP`, the write and election fences, and the reported `term`, `leader_id` and `leader_endpoint` when available. If the seeds know different member lists, `group` prints the one with the highest `configuration_index`.
+The result includes the members from `SHOW REPLICATION GROUP`, `writes_fenced`, and the reported `term`, `leader_id` and `leader_endpoint` when available. If the seeds know different member lists, `group` prints the one with the highest `configuration_index`.
 In `voters`, `incoming_voters`, `learners` and `joining`, `role` is the member's own report for that term or `unknown` if unavailable. During a replacement two entries can share a `member_id`, so tell them apart by `identity`.
 A seed that still waits for its group does not hide the others. If no seed is a member, `group` prints that server with its `reason` and `detail`.
 
-`--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
+`--managed` routes statements and watches to a member that reports itself as the leader with `writes_fenced` false in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
 The CLI checks the group ID and genesis across logins. The members can change under an open shell or watch. A seed that the group has removed reports the role `removed`, and the CLI does not take its term as the term of the group. Take such an address out of your seeds. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
 If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. With [`--retry-id`](TRANSACTIONS.md#request-ids), the search before a request with an ID or a [group command](#change-a-group) is sent goes on for up to that time. Ctrl-C interrupts these waits.
 An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`. To see your own writes there, use [`--after-position`](#read-after-a-write).
@@ -126,6 +126,8 @@ member d has the vote of a, and a is out of the group
 
 A refusal prints the `reason` of the server and what to do, and exits 1. An unknown outcome exits 5. Run `group` then to see what the group did. With `--retry-id <duration>` the CLI repeats the command itself, but only if it does nothing twice: a change with `--at-configuration`, or a transfer with `--to`. It never repeats a transfer without `--to` on another leader, because that would move the leadership again.
 
+A repeat can find that the members changed since the first try. The CLI then compares the `identity` of the members with those from before the first try, because a voter and its replacement share a `member_id`. It reports success if the change was made, a refusal if it was not, and an unknown outcome if the members do not tell.
+
 Both forms of `replace` and the errors are explained in [Replace a lost member](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/server/replication-group.md#replace-a-lost-member).
 
 ### Refused and uncertain writes
@@ -146,13 +148,13 @@ See [Watch reconnection](#watch-reconnection) for stream positions and `--no-rec
 
 ### One member's view
 
-`chunk-cli --json hello` at one address can report `replication.role` as `unknown` on a managed server. Check `replication.group` for its state, write and election fences, and the member identity and election role when available.
+`chunk-cli --json hello` at one address can report `replication.role` as `unknown` on a managed server. Check `replication.group` for its state, `writes_fenced`, and the member identity and role when available.
 Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or ADMIN on `*`.
 
 - `standalone` reports only the state.
 - `waiting` and `joining` are servers that look for their group, or that a group admits. `reason` and `detail` say what they wait for. They refuse other statements.
-- `bootstrapped` is a member. It includes the fences, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. A member also lists `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
-- `role` is `leader`, `follower`, `candidate`, `learner`, `joining`, `removed` or `fenced`. A `joining` member still copies its first directory and serves no data.
+- `bootstrapped` is a member. It includes `writes_fenced`, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. A member also lists `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
+- `role` is `leader`, `follower`, `candidate`, `learner`, `joining`, `removed` or `fenced`. A `joining` member still copies its first directory and serves no data. A `fenced` member has failed and needs a restart.
 - Each member entry has `member_id`, `identity` and `endpoint`. A member that takes the vote of another one also has `replaces` with the identity of that voter.
 - `durable_index` and `applied_durable_index` are the synced ends of the log and of the tables. The leader adds `progress`, `failures_tolerated` and `joining`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop. `joining` lists the servers that wait to replace the member with the same ID.
 
@@ -160,7 +162,7 @@ The CLI prints states, roles and fields that it does not know as they are, and s
 
 ## Read after a write
 
-A read on a follower can be older than a write that the leader has just confirmed. Print the position of the write and require it for the read. The server must report `read_positions`, and only a replication group with synchronous writes has positions.
+A read on a follower can be older than a write that the leader has just confirmed. Print the position of the write and require it for the read. The server must report `read_positions`, and only the members of a replication group have positions.
 
 ```sh
 chunk-cli --uri "$GROUP_URI" --managed --json --position "SET BLOCK 0 0 IN world id = 7"

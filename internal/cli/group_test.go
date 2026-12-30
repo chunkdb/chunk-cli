@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -105,40 +107,25 @@ func TestGroupCommandExplainsRefusals(t *testing.T) {
 
 // The commands repeat a change by themselves only if that cannot do it twice.
 func TestGroupCommandRepeatsSafely(t *testing.T) {
-	status := func(voters ...string) string {
-		list := "*0\r\n"
-		if len(voters) != 0 {
-			list = "*" + string(rune('0'+len(voters))) + "\r\n"
-			for _, voter := range voters {
-				list += testwire.GroupMember(voter)
-			}
-		}
-		return testwire.Map(append(testwire.GroupFields("b", "leader", "b", 2), "voters", list)...)
-	}
-	const changed = "-ERR INVALID_ARGUMENT reason=configuration_changed membership change refused\r\n"
 	for _, tc := range []struct {
 		name, args    string
 		first, second string // The replies of a and b to the change.
-		voters        []string
 		code, sent    int
 		want          string
 	}{
-		{"refused", "remove c", notLeader, "+OK\r\n", nil, 0, 2, "out of the group"},
-		{"named transfer refused", "transfer --to b", notLeader, transferred("b"), nil, 0, 2, "member b leads"},
-		{"transfer refused", "transfer", notLeader, transferred("a"), nil, 1, 1, "reason=not_leader"},
-		{"unknown without a configuration", "remove c", membership, "+OK\r\n", nil, 5, 1, "run group to see"},
-		{"unknown transfer without a name", "transfer", transfer, transferred("a"), nil, 5, 1, "run group to see"},
-		{"unknown, not applied", "remove c --at-configuration 7", membership, "+OK\r\n", nil, 0, 2, "out of the group"},
-		{"unknown, applied", "remove c --at-configuration 7", membership, changed, []string{"a", "b"}, 0, 2, "out of the group"},
-		{"lost, applied", "remove c --at-configuration 7", "", changed, []string{"a", "b"}, 0, 2, "out of the group"},
-		{"unknown, another change", "remove c --at-configuration 7", membership, changed, []string{"a", "b", "c"}, 1, 2, "run group and decide again"},
-		{"unknown transfer", "transfer --to b", transfer, transferred("b"), nil, 0, 2, "member b leads"},
+		{"refused", "remove c", notLeader, "+OK\r\n", 0, 2, "out of the group"},
+		{"named transfer refused", "transfer --to b", notLeader, transferred("b"), 0, 2, "member b leads"},
+		{"transfer refused", "transfer", notLeader, transferred("a"), 1, 1, "reason=not_leader"},
+		{"unknown without a configuration", "remove c", membership, "+OK\r\n", 5, 1, "run group to see"},
+		{"unknown transfer without a name", "transfer", transfer, transferred("a"), 5, 1, "run group to see"},
+		{"unknown, not applied", "remove c --at-configuration 7", membership, "+OK\r\n", 0, 2, "out of the group"},
+		{"unknown transfer", "transfer --to b", transfer, transferred("b"), 0, 2, "member b leads"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			group := &testwire.Group{}
 			group.Answer = func(member, line string) (string, bool) {
 				if line == "SHOW REPLICATION GROUP" {
-					return status(tc.voters...), false
+					return groupView(member, 7, []string{groupMember("a", "a"), groupMember("b", "b"), groupMember("c", "c")}, nil, nil), false
 				}
 				if member == "b" {
 					return tc.second, false
@@ -158,6 +145,173 @@ func TestGroupCommandRepeatsSafely(t *testing.T) {
 				t.Fatal(code, out, failure, group.Lines())
 			}
 		})
+	}
+}
+
+// groupMember is an entry of a member list. The identity repeats digit.
+func groupMember(name, digit string, replaces ...string) string {
+	fields := []string{"member_id", testwire.Bulk(name), "identity", testwire.Bulk(strings.Repeat(digit, 32)), "endpoint", testwire.Bulk("chunks://" + name + digit + ".example:4242/")}
+	if len(replaces) != 0 {
+		fields = append(fields, "replaces", testwire.Bulk(strings.Repeat(replaces[0], 32)))
+	}
+	return testwire.Map(fields...)
+}
+
+// groupView is what the leader answers to SHOW at a configuration.
+func groupView(leader string, index int, voters, incoming, learners []string) string {
+	list := func(members []string) string { return fmt.Sprintf("*%d\r\n", len(members)) + strings.Join(members, "") }
+	reply := testwire.Map(append(testwire.GroupFields(leader, "leader", leader, 2),
+		"voters", list(voters), "incoming_voters", list(incoming), "learners", list(learners))...)
+	reply = strings.Replace(reply, testwire.Bulk(testwire.MemberIdentity(leader)), testwire.Bulk(strings.Repeat(leader, 32)), 1)
+	return strings.Replace(reply, testwire.Bulk("configuration_index")+":1\r\n", testwire.Bulk("configuration_index")+fmt.Sprintf(":%d\r\n", index), 1)
+}
+
+// After an unknown outcome the repeat answers configuration_changed. The
+// identities tell whether the first try or another change came through. A name
+// does not, because a voter and its replacement share it.
+func TestGroupCommandSettlesAnUnknownOutcome(t *testing.T) {
+	const changed = "-ERR INVALID_ARGUMENT reason=configuration_changed membership change refused\r\n"
+	a, b := groupMember("a", "a"), groupMember("b", "b")
+	c, fresh, d := groupMember("c", "c"), groupMember("c", "e", "c"), groupMember("d", "d")
+	type list = []string
+	full := list{a, b, c}
+	const done, refused, unknown = 0, 1, 5
+	for _, tc := range []struct {
+		name, args              string
+		voters, learners        list // Before the change.
+		index                   int  // After it.
+		now, incoming, learning list
+		code                    int
+	}{
+		{"removed voter", "remove c", full, nil, 8, list{a, b}, nil, nil, done},
+		{"voter removed after its replacement", "remove c", full, list{fresh}, 8, full, nil, nil, done},
+		{"not removed", "remove c", full, nil, 8, full, nil, list{d}, refused},
+		{"replacement not removed", "remove c", full, list{fresh}, 8, full, nil, list{fresh, d}, refused},
+		{"removal on its way", "remove c", full, nil, 8, full, list{a, b}, nil, unknown},
+		{"removal of nobody", "remove e", full, nil, 8, full, nil, nil, unknown},
+		{"learner added", "add d", full, list{d}, 8, list{a, b, c, d}, nil, nil, done},
+		{"replacement added", "add c", full, list{fresh}, 8, list{a, b, fresh}, nil, nil, done},
+		{"replacement not added", "add c", full, list{fresh}, 8, full, nil, list{fresh, d}, refused},
+		{"added and removed again", "add d", full, list{d}, 9, full, nil, nil, unknown},
+		{"replacement admitted", "replace c", full, nil, 8, full, nil, list{fresh}, done},
+		{"replacement votes", "replace c", full, nil, 9, list{a, b, fresh}, nil, nil, done},
+		{"replacement not admitted", "replace c", full, nil, 8, full, nil, list{d}, refused},
+		{"replacement known before", "replace c", full, list{fresh}, 8, full, nil, list{fresh, d}, refused},
+		{"replaced and removed", "replace c", full, nil, 9, list{a, b}, nil, nil, unknown},
+		{"successor votes", "replace c --with d", full, list{d}, 8, list{a, b, d}, nil, nil, done},
+		{"successor does not vote", "replace c --with d", full, list{d}, 8, full, nil, list{d}, refused},
+		{"another successor", "replace c --with d", full, list{d}, 8, list{a, b, fresh}, nil, list{d}, unknown},
+		{"an index that never was", "remove c", full, nil, 6, list{a, b}, nil, nil, refused},
+	} {
+		for _, first := range []string{membership, ""} {
+			t.Run(tc.name, func(t *testing.T) {
+				group := &testwire.Group{}
+				group.Answer = func(member, line string) (string, bool) {
+					show := line == "SHOW REPLICATION GROUP"
+					switch {
+					case show && member == "a":
+						return groupView("a", 7, tc.voters, nil, tc.learners), false
+					case show:
+						return groupView("b", tc.index, tc.now, tc.incoming, tc.learning), false
+					case member == "a":
+						group.Lead("b")
+						return first, first == ""
+					}
+					return changed, false
+				}
+				testwire.ServeGroup(t, group)
+				code, out, failure := runGroupCommand(t, group, append(append([]string{"--retry-id", "5s", "group"}, strings.Fields(tc.args)...), "--at-configuration", "7")...)
+				if code != tc.code || (code == done) != (out != "") {
+					t.Fatal(code, out, failure, group.Lines())
+				}
+				if want := map[int]string{done: "", refused: "reason=configuration_changed", unknown: "still unknown after repeating the change"}[code]; !strings.Contains(failure, want) {
+					t.Fatal(failure)
+				}
+			})
+		}
+	}
+}
+
+// Without the identities from before, a refusal of the repeat says nothing
+// about the first try.
+func TestGroupCommandWithoutTheMembersBefore(t *testing.T) {
+	voters := []string{groupMember("a", "a"), groupMember("b", "b"), groupMember("c", "c")}
+	for name, before := range map[string]string{
+		"another configuration": groupView("a", 6, voters, nil, nil),
+		"no right to look":      "-ERR PERMISSION_DENIED reason=permission_denied right=MONITOR MONITOR or ADMIN is needed\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			group := &testwire.Group{}
+			group.Answer = func(member, line string) (string, bool) {
+				switch {
+				case line == "SHOW REPLICATION GROUP" && member == "a":
+					return before, false
+				case line == "SHOW REPLICATION GROUP":
+					return groupView("b", 8, voters[:2], nil, nil), false
+				case member == "a":
+					group.Lead("b")
+					return membership, false
+				}
+				return "-ERR INVALID_ARGUMENT reason=configuration_changed refused\r\n", false
+			}
+			testwire.ServeGroup(t, group)
+			code, out, failure := runGroupCommand(t, group, "--retry-id", "5s", "--json", "group", "remove", "c", "--at-configuration", "7")
+			if code != 5 || out != "" || !strings.Contains(failure, `"code":"OUTCOME_UNKNOWN"`) || !strings.Contains(failure, "still unknown after repeating the change") {
+				t.Fatal(code, out, failure)
+			}
+		})
+	}
+}
+
+// A connection that is lost while the command reads the members has sent no
+// change.
+func TestGroupCommandLosesTheLeaderBeforeTheChange(t *testing.T) {
+	for _, recovers := range []bool{true, false} {
+		group := &testwire.Group{}
+		group.Answer = func(member, line string) (string, bool) {
+			if line != "SHOW REPLICATION GROUP" {
+				return "+OK\r\n", false
+			}
+			if member == "a" || !recovers {
+				group.Lead("b")
+				return "", true
+			}
+			return groupView("b", 7, []string{groupMember("a", "a"), groupMember("b", "b"), groupMember("c", "c")}, nil, nil), false
+		}
+		testwire.ServeGroup(t, group)
+		code, out, failure := runGroupCommand(t, group, "--retry-id", "500ms", "group", "remove", "c", "--at-configuration", "7")
+		changes := slices.DeleteFunc(group.Lines(), func(line string) bool { return !strings.Contains(line, alterGroup) })
+		if recovers && (code != 0 || out == "" || len(changes) != 1) ||
+			!recovers && (code != 1 || !strings.Contains(failure, "the change was not sent") || len(changes) != 0) {
+			t.Fatal(recovers, code, out, failure, group.Lines())
+		}
+	}
+}
+
+// Earlier servers send more fields at login and in SHOW, later ones do not.
+func TestGroupOfAnEarlierServer(t *testing.T) {
+	older := []string{"elections_fenced", "#f\r\n", "mode", testwire.Bulk("synchronous"), "sync_writes", "#t\r\n"}
+	group := &testwire.Group{}
+	fields := func(member string) []string {
+		role := map[bool]string{true: "leader", false: "follower"}[member == "a"]
+		return testwire.GroupFields(member, role, "a", 1)
+	}
+	group.Greet = func(member string) (string, bool) {
+		hello := testwire.GroupHello(member, map[bool]string{true: "leader", false: "follower"}[member == "a"], "a", 1).Reply
+		return strings.Replace(hello, testwire.Map(fields(member)...), testwire.Map(append(fields(member), older...)...), 1), true
+	}
+	group.Answer = func(member, line string) (string, bool) {
+		if line == "SHOW REPLICATION GROUP" {
+			return testwire.Map(append(append(fields(member), "voters", "*2\r\n"+testwire.GroupMember("a")+testwire.GroupMember("b")), older...)...), false
+		}
+		return "+OK\r\n", false
+	}
+	testwire.ServeGroup(t, group)
+	if code, out, failure := runGroupCommand(t, group, "group", "remove", "b"); code != 0 || !strings.Contains(out, "out of the group") {
+		t.Fatal(code, out, failure)
+	}
+	if code, out, failure := runGroupCommand(t, group, "group"); code != 0 || !strings.Contains(out, "leader_id = a\n") || strings.Count(out, "role = ") != 3 {
+		t.Fatal(code, out, failure)
 	}
 }
 
@@ -214,10 +368,13 @@ func TestTransferChecksTheReply(t *testing.T) {
 	}
 }
 
+// The server lists the waiting servers by identity, and the output by name.
+var joiningOrder = regexp.MustCompile(`(?s)joining:\n  1\) member_id = c, identity = 2+,.*  2\) member_id = c, identity = 3+,.*  3\) member_id = d, identity = 1+,`)
+
 // A server that still looks for its group must not hide the members. If no
 // seed is a member, the command shows what the server waits for.
 func TestGroupOfAWaitingServer(t *testing.T) {
-	fields := []string{"state", testwire.Bulk("waiting"), "writes_fenced", "#t\r\n", "elections_fenced", "#t\r\n", "member_id", testwire.Bulk("a"),
+	fields := []string{"state", testwire.Bulk("waiting"), "writes_fenced", "#t\r\n", "member_id", testwire.Bulk("a"),
 		"endpoint", testwire.Bulk("chunks://a.example:4242/"), "reason", testwire.Bulk("peer_unreachable")}
 	hello := strings.Replace(testwire.GroupHello("a", "leader", "a", 1).Reply, testwire.Map(testwire.GroupFields("a", "leader", "a", 1)...), testwire.Map(fields...), 1)
 	var all atomic.Bool
@@ -230,12 +387,12 @@ func TestGroupOfAWaitingServer(t *testing.T) {
 			return testwire.Map(append(fields, "detail", testwire.Bulk("chunks://b.example:4242/ does not answer"))...), false
 		}
 		return testwire.Map(append(testwire.GroupFields("b", "leader", "b", 2), "voters", "*1\r\n"+testwire.GroupMember("b"),
-			"joining", "*1\r\n"+testwire.GroupMember("c"), "failures_tolerated", ":0\r\n", "later", "*0\r\n")...), false
+			"joining", "*3\r\n"+groupMember("d", "1")+groupMember("c", "3")+groupMember("c", "2"), "failures_tolerated", ":0\r\n", "later", "*0\r\n")...), false
 	}
 	testwire.ServeGroup(t, group)
 	group.Lead("b")
 	code, out, failure := runGroupCommand(t, group, "group", "show")
-	if code != 0 || failure != "" || !strings.Contains(out, "leader_id = b\n") || !strings.Contains(out, "joining:\n  1) member_id = c") || !strings.Contains(out, "failures_tolerated = 0\n") {
+	if code != 0 || failure != "" || !strings.Contains(out, "leader_id = b\n") || !joiningOrder.MatchString(out) || !strings.Contains(out, "failures_tolerated = 0\n") {
 		t.Fatal(code, out, failure)
 	}
 	if code, out, failure := runGroupCommand(t, group, "group", "add", "d"); code != 0 || out != "member d has a vote\n" {

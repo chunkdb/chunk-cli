@@ -4,7 +4,7 @@ This audit covers chunkdb `fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228` from `origi
 
 **Statement** means `chunk-cli [options] "<CQL>"` or a line in `chunk-cli shell`. [The statement executor][exec] sends the original CQL. Use the stream and transaction commands where the server keeps state on a connection. Coordinates below take two or three axes as required by the table. Options through the generic command retain server syntax and ordering rules.
 
-The baseline predates EXPLAIN, area writes, COPY, MOVE, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT, synchronous groups and AFTER. Their rows describe servers that report the named HELLO feature.
+The baseline predates EXPLAIN, area writes, COPY, MOVE, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT, the present replication groups and AFTER. Their rows describe servers that report the named HELLO feature.
 
 Use a single endpoint for all `IF VERSION` guards and connection IDs. See [address selection](CONNECTION.md#several-addresses-for-one-table).
 
@@ -71,7 +71,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | Attribute `\|n` before a reply with `position` and `position_index`, sent with the HELLO option `positions` | [Attribute reader][attribute]. `--position` prints it with the reply. Other names are ignored. |
 | `+SCRAM server-first`<br>successful HELLO/AUTH map with `protocol`, `server_version`, `max_line_bytes`, `max_parameters`, `max_area_chunks`, `max_response_bytes`, `max_scan_limit`, nullable `server_signature`, `connection_id`, `features`, `options`, `not_applied`, `idle_timeout_ms`, `limits`, `replication` | [Login][login] consumes the challenge and verifies the server signature. [HELLO reader][hello-reader] and [extensions][hello-extensions] check negotiated metadata. [`hello`][hello-output] prints the accepted map. |
 | HELLO nested maps include applied `options`, `not_applied` names with `{reason}`, `replication {role,read_only,group?}`, and `limits {max_area_chunks,max_area_response_bytes,txn_max_written_chunks,txn_max_read_chunks,max_watches,max_returning_rows,max_expression_nodes,max_message_bytes,request_id_window_ms,request_id_max_bytes}` | [HELLO extensions][hello-extensions] and [output][hello-output]. |
-| HELLO group state, fences, `group_id`, `member_id`, `identity`, `genesis` and `configuration_index` after bootstrap and, after election admission, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `mode`, `durable_index`, `applied_durable_index`, `progress`, `joining` and `failures_tolerated`. A server without a group reports `member_id`, `endpoint`, `reason` and `detail`. Unknown states, roles and fields print as they are. Member entries have `member_id`, `identity`, `endpoint` and optional `replaces`. `progress` entries have `member_id`, `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot`. | [Group decoder][group] and [formatter][output]. |
+| HELLO group state, `writes_fenced`, `group_id`, `member_id`, `identity`, `genesis` and `configuration_index`, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `durable_index`, `applied_durable_index`, `progress`, `joining` and `failures_tolerated`. A server without a group reports `member_id`, `endpoint`, `reason` and `detail`. Unknown states, roles and fields print as they are. Member entries have `member_id`, `identity`, `endpoint` and optional `replaces`. `progress` entries have `member_id`, `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot`. | [Group decoder][group] and [formatter][output]. |
 | TRANSFER LEADERSHIP `{leader_id,leader_endpoint,term}` | [Group decoder][group] and [group command][group-command]. |
 | `+OK`, `+PONG`, `+applied`, `+skipped` | [Common validators][admin] and [formatter][output]. BEGIN/ROLLBACK use [the shell transaction][txn], and UNWATCH drains to OK. |
 | Committed revision for writes without RETURNING<br>retained deletion floor for COMPACT<br>null for staged writes<br>nullable revision for COMMIT | [Statement dispatch][dispatch] and [shell transaction][txn]. |
@@ -176,7 +176,7 @@ OK
 [slots]: ../internal/chunkclient/features.go#L196
 [watch]: ../internal/watch/options.go#L122
 [watch-area]: ../internal/watch/area_input.go#L44
-[consume]: ../internal/watch/watch.go#L424
+[consume]: ../internal/watch/watch.go#L445
 [password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
 [login]: ../internal/chunkclient/client.go#L220
@@ -214,7 +214,7 @@ OK
 [error-output]: ../internal/output/errors.go#L12
 [error-classes]: ../internal/chunkclient/errors.go#L74
 [terminal-reader]: ../internal/chunkclient/errors.go#L111
-[migrations-list]: ../internal/statement/migrations.go#L214
+[migrations-list]: ../internal/statement/migrations.go#L219
 [area-write]: ../internal/chunkclient/commit_reply.go
 [commit-reply]: ../internal/chunkclient/commit_reply.go
 [request-id]: ../internal/statement/requests.go

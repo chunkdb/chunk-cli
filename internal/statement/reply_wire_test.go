@@ -20,17 +20,16 @@ func TestReplicationGroupWire(t *testing.T) {
 	const statement = "SHOW REPLICATION GROUP"
 	b := testwire.Bulk
 	checkAdminReply(t, statement, testwire.Map("state", b("standalone")), "state = standalone", `"state":"standalone"`)
-	checkAdminReply(t, statement, testwire.Map("state", b("waiting"), "writes_fenced", "#t\r\n",
-		"elections_fenced", "#t\r\n", "reason", b("no_group")), "reason = no_group", `"state":"waiting"`)
+	checkAdminReply(t, statement, testwire.Map("state", b("waiting"), "writes_fenced", "#t\r\n", "reason", b("no_group")), "reason = no_group", `"state":"waiting"`)
 	checkAdminReply(t, statement, testwire.Map("state", b("later_state")), "state = later_state", `"state":"later_state"`)
-	fields := []string{"state", b("bootstrapped"), "writes_fenced", "#t\r\n", "elections_fenced", "#t\r\n", "group_id", b(testwire.Epoch),
+	fields := []string{"state", b("bootstrapped"), "writes_fenced", "#t\r\n", "group_id", b(testwire.Epoch),
 		"member_id", b("a"), "identity", b(testwire.MemberIdentity("a")), "genesis", b(strings.Repeat("b", 64)), "configuration_index", ":4\r\n",
 		"voters", "*1\r\n" + testwire.GroupMember("a")}
 	checkAdminReply(t, statement, testwire.Map(fields...), "configuration_index = 4", `"voters":[{"member_id":"a","identity":"`+testwire.MemberIdentity("a")+`","endpoint":"chunks://a.example:4242/"}]`)
 	checkAdminReply(t, statement, testwire.Map(append(fields, "commit_term", ":1\r\n", "commit_index", "(18446744073709551615\r\n")...),
 		"commit_index = 18446744073709551615", `"commit_index":"18446744073709551615"`)
 	checkBadAdminReply(t, statement, testwire.Map(append(fields, "commit_term", ":1\r\n", "commit_index", ":-1\r\n")...), "invalid or missing commit_index")
-	checkBadAdminReply(t, statement, testwire.Map("state", b("bootstrapped"), "writes_fenced", "#t\r\n"), "elections_fenced")
+	checkBadAdminReply(t, statement, testwire.Map("state", b("bootstrapped")), "writes_fenced")
 }
 
 func TestArchiveStatusWire(t *testing.T) {

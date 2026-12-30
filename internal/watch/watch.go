@@ -34,14 +34,18 @@ func renameWatchColumns(statement string, from []string, schema *chunkclient.Sch
 }
 
 // slotMoveLimit is how long a slot watch looks for a leader that delivers the
-// slot. An election takes one to two seconds.
-var slotMoveLimit = 30 * time.Second
+// slot. An election takes one to two seconds. Tests replace it and the clock.
+var (
+	slotMoveLimit = 30 * time.Second
+	clock         = time.Now
+)
 
 // steadyWatch is how long a connection lasts that did not fail at once.
 const steadyWatch = time.Minute
 
 type watchSetup struct {
-	attached   bool // A slot was attached before, so the next attach is a move.
+	attached   bool            // A slot was attached before, so the next attach is a move.
+	opening    context.Context // Bounds what precedes the first event of a connection.
 	dial       func() (*chunkclient.Client, error)
 	lookup     func(*chunkclient.Client, bool) (*chunkclient.Schema, error)
 	schemas    map[watchSchemaKey][]chunkclient.Column
@@ -71,10 +75,11 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 	var projectedIDs []uint32
 	var projectionEpoch string
 	setup := watchSetup{
-		dial:     func() (*chunkclient.Client, error) { return target.DialRelated(ctx, primary, login) },
+		opening:  ctx,
 		schemas:  map[watchSchemaKey][]chunkclient.Column{},
 		metadata: map[watchSchemaKey]watchSchemaMetadata{},
 	}
+	setup.dial = func() (*chunkclient.Client, error) { return target.DialRelated(setup.opening, primary, login) }
 	setup.lookup = func(describe *chunkclient.Client, rejoining bool) (*chunkclient.Schema, error) {
 		var err error
 		if describe == nil {
@@ -85,7 +90,7 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 			defer describe.Close()
 		}
 		var schema *chunkclient.Schema
-		err = connect.Call(ctx, describe, func() error {
+		err = connect.Call(setup.opening, describe, func() error {
 			if rejoining {
 				schema, err = describe.DescribeAfterMemberWatch(watch.table)
 			} else {
@@ -164,16 +169,25 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		watch.acked = new(uint64)
 	}
 	var giveUp time.Time
+	var loss error
+	release := func() {}
+	defer func() { release() }()
 	reconnecting := false
 	named := watch.columns
 	var failedSlot error
 	var failedPrimary connect.PrimaryLocation
 	for attempt := 0; ; attempt++ {
-		before, began := position, time.Now()
+		before, began := position, clock()
 		err = nil
+		if !giveUp.IsZero() {
+			// A host that drops packets must not hold one attempt for longer
+			// than the search can take.
+			opening, cancel := context.WithDeadline(ctx, giveUp)
+			setup.opening, release = opening, cancel
+		}
 		var stream *chunkclient.Client
 		if target.Routed() {
-			stream, primary, err = target.Open(ctx, login)
+			stream, primary, err = target.Open(setup.opening, login)
 			if err != nil {
 				err = &watchConnectionError{err}
 			} else {
@@ -224,9 +238,14 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		if stream != nil {
 			_ = stream.Close()
 		}
+		release()
 		if err == nil || ctx.Err() != nil {
 			return err
 		}
+		if setup.opening != ctx && setup.opening.Err() == context.DeadlineExceeded {
+			err = loss // It says more than an attempt that was cut short.
+		}
+		setup.opening = ctx
 		if watch.areas != nil && !watch.areas.coveredBy(position) && watchCanReconnect(err, target) {
 			cut := watch.areas.cut
 			return fmt.Errorf("WATCH AREA: disconnected before covering %s:%d, rebuild the affected areas: %w", cut.Epoch, cut.Revision, err)
@@ -247,12 +266,13 @@ func Run(ctx context.Context, opts connect.Options, watch Options, term output.C
 		if moving {
 			// The same leader keeps the place of a lost member for one ACK
 			// timeout, and an election takes longer than a few attempts.
-			if attempt == 0 || giveUp.IsZero() || time.Since(began) > steadyWatch {
-				attempt, giveUp = 0, time.Now().Add(slotMoveLimit+watch.memberReservation())
+			if attempt == 0 || giveUp.IsZero() || clock().Sub(began) > steadyWatch {
+				attempt, giveUp = 0, clock().Add(slotMoveLimit+watch.memberReservation())
 			}
-			if time.Now().After(giveUp) {
+			if clock().After(giveUp) {
 				return fmt.Errorf("watch found no leader that delivers slot %s: %w", watch.slot, err)
 			}
+			loss = err
 			// The next leader knows what was acknowledged.
 			watch.statement = withoutAfter(watch.statement)
 			if connect.SlotRetryPause(ctx, attempt, err) != nil {
@@ -372,10 +392,11 @@ func (setup *watchSetup) runWatchConnection(ctx context.Context, watch Options, 
 		return schema, err
 	}
 	for rejoining := false; ; rejoining = true {
-		position, reader, err := setup.startWatch(ctx, watch, stream, stdout, rejoining)
+		position, reader, err := setup.startWatch(setup.opening, watch, stream, stdout, rejoining)
 		if err != nil {
 			return err
 		}
+		setup.opening = ctx
 		if watch.moves && setup.attached && !rejoining {
 			if err := printResumed(stdout, position, stream.Info(), watch.json); err != nil {
 				return err

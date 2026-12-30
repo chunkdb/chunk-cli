@@ -259,6 +259,7 @@ func TestSlotWatchEndsForItsOwnReasons(t *testing.T) {
 	first := fmt.Sprintf("+OK %s 0\r\n", testwire.Epoch) + testwire.SlotChange(1)
 	for _, tc := range []struct{ name, stream, next, want string }{
 		{"taken over", "-ERR KILLED reason=slot_takeover another connection took over the slot\r\n", "", "slot_takeover"},
+		{"too slow", "-ERR TIMEOUT reason=ack_timeout oldest mutation was not acknowledged\r\n", "", "ack_timeout"},
 		{"dropped", "-ERR SLOT_LOST reason=slot_watch_failed slot_reason=slot_dropped the slot was dropped\r\n", "", "slot_dropped"},
 		{"another table", movedToB, "+OK " + testwire.SuccessorEpoch + " 0\r\n", "belongs to another table"},
 		{"another consumer went ahead", "", "+OK " + testwire.Epoch + " 9\r\n", "ahead of 1"},
@@ -338,16 +339,61 @@ func TestSlotWatchWithoutReconnectReportsTheMove(t *testing.T) {
 // Every connection breaks right after WATCH. The watch reports it in the end
 // instead of connecting for ever.
 func TestSlotWatchStopsMovingWithoutProgress(t *testing.T) {
-	limit := slotMoveLimit
-	slotMoveLimit = 300 * time.Millisecond
-	defer func() { slotMoveLimit = limit }()
+	var ahead atomic.Int64
+	clock = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	defer func() { clock = time.Now }()
+	var attached atomic.Int32
 	server := &slotServer{open: func(string, string) (string, bool, bool) {
+		// The time of the search is over during the fourth connection, which
+		// itself is too short to count as a working one.
+		if attached.Add(1) == 4 {
+			ahead.Store(int64(slotMoveLimit + time.Second))
+		}
 		return fmt.Sprintf("+OK %s 0\r\n", testwire.Epoch), true, true
 	}}
 	server.start(t)
 	out, err := runSlot(t, server, "never")
-	if err == nil || !strings.Contains(err.Error(), "found no leader that delivers slot consumer") || strings.Count(out, "resumed ") < 2 {
-		t.Fatal(err, out)
+	if err == nil || !strings.Contains(err.Error(), "found no leader that delivers slot consumer") || strings.Count(out, "resumed ") != 3 || attached.Load() != 4 {
+		t.Fatal(err, out, attached.Load())
+	}
+}
+
+// A host that takes the connection and never answers holds an attempt for as
+// long as --timeout says. The time of the search ends it.
+func TestSlotWatchEndsAnAttemptThatHangs(t *testing.T) {
+	limit := slotMoveLimit
+	slotMoveLimit = 200 * time.Millisecond
+	defer func() { slotMoveLimit = limit }()
+	for _, silent := range []string{"HELLO", "WATCH"} {
+		t.Run(silent, func(t *testing.T) {
+			hold := make(chan struct{})
+			defer close(hold)
+			var attached atomic.Bool
+			server := &slotServer{open: func(string, string) (string, bool, bool) {
+				if attached.Swap(true) {
+					<-hold
+				}
+				return fmt.Sprintf("+OK %s 0\r\n", testwire.Epoch) + movedToB, true, true
+			}}
+			server.start(t)
+			server.Greet = func(string) (string, bool) {
+				if silent == "HELLO" && attached.Load() {
+					<-hold
+				}
+				return "", false
+			}
+			watch, err := parseWatchArgs([]string{"world", "--slot", "consumer"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			out := &lineOutput{cancel: cancel}
+			err = Run(ctx, connect.Options{URI: server.URI(), Managed: true, Timeout: time.Hour}, watch, cliout.Console{}, out)
+			if !connect.HasServerReason(err, "INVALID_ARGUMENT", "not_leader") || !strings.Contains(err.Error(), "found no leader") {
+				t.Fatal(err, out)
+			}
+		})
 	}
 }
 

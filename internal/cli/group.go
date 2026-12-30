@@ -116,41 +116,113 @@ func (g groupCommand) repeatable() bool {
 	return g.configuration != 0 || g.action == "transfer" && g.successor != ""
 }
 
-// done reports whether the group has the wanted members already.
-func (g groupCommand) done(group *chunkclient.ReplicationGroupStatus) bool {
-	has := func(list []chunkclient.ReplicationMember, id string) bool {
-		return slices.ContainsFunc(list, func(m chunkclient.ReplicationMember) bool { return m.MemberID == id })
+// outcome is what the members say about a change whose reply got lost.
+type outcome int
+
+const (
+	outcomeUnknown outcome = iota
+	outcomeDone
+	outcomeNotDone
+)
+
+// settle compares the members before the change with the present ones. A voter
+// and its replacement share a member ID, so only identities tell them apart. An
+// identity that has left the group never comes back.
+func (g groupCommand) settle(before, now *chunkclient.ReplicationGroupStatus) outcome {
+	if before == nil {
+		return outcomeUnknown
 	}
-	if len(group.IncomingVoters) != 0 {
-		return false
+	named := func(list []chunkclient.ReplicationMember, id string) string {
+		for _, member := range list {
+			if member.MemberID == id {
+				return member.Identity
+			}
+		}
+		return ""
 	}
+	in := func(identity string, lists ...[]chunkclient.ReplicationMember) bool {
+		return slices.ContainsFunc(slices.Concat(lists...), func(m chunkclient.ReplicationMember) bool { return m.Identity == identity })
+	}
+	settled := len(now.IncomingVoters) == 0
+	decide := func(done, unchanged bool) outcome {
+		switch {
+		case done:
+			return outcomeDone
+		case unchanged && settled:
+			return outcomeNotDone
+		}
+		return outcomeUnknown
+	}
+	voter, learner := named(before.Voters, g.member), named(before.Learners, g.member)
 	switch {
-	case g.action == "add":
-		return has(group.Voters, g.member)
-	case g.action == "remove":
-		return !has(group.Voters, g.member) && !has(group.Learners, g.member)
-	case g.successor != "":
-		return has(group.Voters, g.successor) && !has(group.Voters, g.member)
+	case g.action == "add" && learner != "":
+		return decide(in(learner, now.Voters), in(learner, now.Learners))
+	case g.action == "remove" && learner+voter != "":
+		// The learner goes first and the voter that it replaces stays.
+		target := learner
+		if target == "" {
+			target = voter
+		}
+		stays := in(target, now.Voters, now.IncomingVoters, now.Learners)
+		return decide(!stays, stays)
+	case g.action != "replace" || voter == "":
+		return outcomeUnknown
 	}
-	return slices.ContainsFunc(group.Learners, func(m chunkclient.ReplicationMember) bool {
-		return m.MemberID == g.member && m.Replaces != ""
+	votes := in(voter, now.Voters, now.IncomingVoters)
+	if g.successor != "" {
+		successor := named(before.Learners, g.successor)
+		return decide(!votes && successor != "" && in(successor, now.Voters), votes)
+	}
+	admitted := slices.ContainsFunc(slices.Concat(now.IncomingVoters, now.Learners), func(m chunkclient.ReplicationMember) bool {
+		return m.Replaces == voter && !in(m.Identity, before.Learners)
 	})
+	replaced := slices.ContainsFunc(now.Voters, func(m chunkclient.ReplicationMember) bool {
+		return m.MemberID == g.member && m.Identity != voter
+	})
+	return decide(admitted || !votes && replaced, votes)
+}
+
+// members reads the group. It returns nil if the reply says nothing.
+func (g groupCommand) members(client *chunkclient.Client) (*chunkclient.ReplicationGroupStatus, error) {
+	reply, err := client.Do("SHOW REPLICATION GROUP")
+	if err != nil {
+		return nil, err
+	}
+	group, err := chunkclient.ParseReplicationGroup(reply)
+	if err != nil || group.State != "bootstrapped" {
+		return nil, nil
+	}
+	return group, nil
 }
 
 // change sends the command and prints what the group did.
 func (g groupCommand) change(session *connect.Session, retry time.Duration, stdout io.Writer) error {
 	var reply chunkclient.Value
-	unknown := false
+	// cause is the first unknown outcome of the change.
+	var cause error
+	// before has the members that the change names, for a repeat.
+	var before *chunkclient.ReplicationGroupStatus
 	send := func(client *chunkclient.Client) error {
 		if !client.Info().Supports("quorum_failover") {
 			return errors.New("the server does not support quorum_failover")
+		}
+		if retry > 0 && g.configuration != 0 && cause == nil {
+			group, err := g.members(client)
+			if err != nil && (connect.UnknownOutcome(err) || client.Broken() != nil || connect.IsLeaderRefusal(err)) {
+				return err
+			}
+			if before = nil; group != nil && group.ConfigurationIndex == g.configuration {
+				before = group
+			}
 		}
 		replies, err := client.Pipeline([]chunkclient.Request{{Statement: g.statement(), MinTimeout: statement.TransferTimeout}})
 		if err == nil && replies[0].Err != nil {
 			err = replies[0].Err
 		}
 		if err != nil {
-			unknown = unknown || connect.UnknownOutcome(err)
+			if cause == nil && connect.UnknownOutcome(err) {
+				cause = err
+			}
 			return err
 		}
 		reply = replies[0].Value
@@ -165,13 +237,22 @@ func (g groupCommand) change(session *connect.Session, retry time.Duration, stdo
 	default:
 		err = session.Request(send)
 	}
-	if unknown && connect.HasServerReason(err, "INVALID_ARGUMENT", "configuration_changed") {
-		// The first attempt, or another change, came through. The members tell.
-		status, failure := session.Do("SHOW REPLICATION GROUP")
-		if failure == nil {
-			if group, failure := chunkclient.ParseReplicationGroup(status); failure == nil && g.done(group) {
-				return g.print(chunkclient.Value{Kind: chunkclient.KindSimple, Text: "OK"}, stdout)
-			}
+	if cause == nil && connect.UnknownOutcome(err) {
+		return fmt.Errorf("the change was not sent: %v", err)
+	}
+	if cause != nil && connect.HasServerReason(err, "INVALID_ARGUMENT", "configuration_changed") {
+		// The first attempt or another change came through. The members tell.
+		result := outcomeUnknown
+		if now, _ := g.members(session.Client); now != nil && now.ConfigurationIndex < g.configuration {
+			result = outcomeNotDone // The group has never had this configuration.
+		} else if now != nil {
+			result = g.settle(before, now)
+		}
+		switch result {
+		case outcomeDone:
+			return g.print(chunkclient.Value{Kind: chunkclient.KindSimple, Text: "OK"}, stdout)
+		case outcomeUnknown:
+			err = connect.Unresolved(cause, err)
 		}
 	}
 	if err != nil {

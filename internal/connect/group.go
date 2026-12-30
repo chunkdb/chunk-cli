@@ -1,9 +1,12 @@
 package connect
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
@@ -220,6 +223,12 @@ func (t Target) hintedEndpoint(hint *chunkclient.ReplicationGroup, seen, named m
 	return endpoint, true
 }
 
+func compareText(a, b chunkclient.Value, field string) int {
+	left, _ := a.Lookup(field)
+	right, _ := b.Lookup(field)
+	return bytes.Compare(left.Bulk, right.Bulk)
+}
+
 // InspectGroup adds only observed roles from the reported term. A member
 // entry by itself says nothing about that member's current election role.
 func (t Target) InspectGroup(ctx context.Context, login chunkclient.Login) (chunkclient.Value, error) {
@@ -252,6 +261,12 @@ func (t Target) InspectGroup(ctx context.Context, login chunkclient.Login) (chun
 		return chunkclient.Value{}, errors.New("SHOW REPLICATION GROUP disagrees with HELLO")
 	}
 	observed[group.Identity] = group.ReplicationGroup
+	if joining, found := reply.Lookup("joining"); found {
+		// The server lists them in the order of their identities.
+		slices.SortFunc(joining.Items, func(a, b chunkclient.Value) int {
+			return cmp.Or(compareText(a, b, "member_id"), compareText(a, b, "identity"))
+		})
+	}
 	for _, key := range []string{"voters", "incoming_voters", "learners", "joining"} {
 		list, _ := reply.Lookup(key)
 		for i, item := range list.Items {

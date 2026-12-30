@@ -127,6 +127,12 @@ func (r Repeat) unresolved(last error) error {
 	return fmt.Errorf("%w (%s)", r.Cause, note)
 }
 
+// Unresolved is the error of a change that was repeated without an ID and whose
+// outcome is still unknown after the error last.
+func Unresolved(cause, last error) error {
+	return Repeat{Cause: cause, WithoutID: true}.unresolved(last)
+}
+
 // RequestByID is Request for a write with an ID. When the outcome is unknown
 // it repeats the same request for up to limit.
 func (s *Session) RequestByID(limit time.Duration, send func(*chunkclient.Client) error) error {

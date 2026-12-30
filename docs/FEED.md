@@ -211,6 +211,7 @@ resumed 0123456789abcdef0123456789abcdef:42 at member b, later changes can come 
 
 - The watch goes on after the last ACK that the group has saved. After a `resumed` line, changes that were printed but not acknowledged are printed again. No change is left out. With `--json` the line is `{"type":"resumed","position":{...},"member_id":"b"}`.
 - An ACK on its way to the old leader can be lost. The watch does not print its changes again and sends the ACK to the new leader. A slot member prints them again, because its partitions can be others now.
+- If the server reports `TIMEOUT` with `reason=ack_timeout`, the consumer was too slow. The watch exits with that error and does not move.
 - Once attached, the watch looks for a leader for up to 30 seconds, and a slot member for one ACK timeout longer, because a leader keeps the place of a lost member for that long. Then it exits with the last error. `--no-reconnect` exits at once.
 - It never takes the slot over from another consumer. If another consumer moved the slot ahead, or the table is another one now, the watch exits. Rebuild your copy then.
 

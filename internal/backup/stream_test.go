@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,63 @@ func TestBackupStreamPublicationWire(t *testing.T) {
 			}
 			if err := os.Remove(target); err != nil {
 				t.Fatal("backup destination still open:", err)
+			}
+		})
+	}
+}
+
+// streamWithFiles is a backup stream without tables. It holds the files, each
+// with its name as content.
+func streamWithFiles(names ...string) (wire string, data []byte) {
+	inventory := binary.LittleEndian.AppendUint16([]byte("CKST"), 1)
+	inventory = binary.LittleEndian.AppendUint16(inventory, 0)
+	inventory = binary.LittleEndian.AppendUint64(inventory, 123)
+	inventory = binary.LittleEndian.AppendUint32(inventory, 0)
+	inventory = binary.LittleEndian.AppendUint32(inventory, uint32(len(names)))
+	data = slices.Clone(inventory)
+	for _, name := range names {
+		descriptor := binary.LittleEndian.AppendUint32(nil, uint32(len(name)))
+		descriptor = append(descriptor, name...)
+		descriptor = binary.LittleEndian.AppendUint64(descriptor, uint64(len(name)))
+		descriptor = binary.LittleEndian.AppendUint32(descriptor, crc32.ChecksumIEEE([]byte(name)))
+		inventory = append(inventory, descriptor...)
+		data = append(append(data, descriptor...), name...)
+	}
+	data = binary.LittleEndian.AppendUint32(append(data, "CKBE"...), crc32.ChecksumIEEE(inventory))
+	return "+BACKUP STREAM\r\n" + testwire.Bulk(string(data)) + "$0\r\n\r\n", data
+}
+
+// A server that remembers request IDs has three more files. No other name gets
+// in, above all none that leaves the directory of the backup.
+func TestBackupStreamFileNames(t *testing.T) {
+	ids := []string{"chunkdb.requests", "chunkdb.transactions", "chunkdb.transactions.owner"}
+	for _, extra := range []string{"", "../chunkdb.requests", "/chunkdb.requests", "chunkdb.requests/../../x", "tables/chunkdb.requests",
+		"tables/../chunkdb.requests", "chunkdb.requests\x00", `..\chunkdb.requests`, "chunkdb.transactions.lock"} {
+		t.Run(fmt.Sprintf("%q", extra), func(t *testing.T) {
+			names := append([]string{"chunkdb.manifest"}, ids...)
+			if extra != "" {
+				names = append(names, extra)
+			}
+			wire, data := streamWithFiles(names...)
+			dir := t.TempDir()
+			target := filepath.Join(dir, "backup.ckst")
+			uri, done := testwire.ServeExchanges(t, [][]testwire.Exchange{{{Command: "BACKUP STREAM", Reply: wire}}})
+			var stdout, stderr bytes.Buffer
+			code := cli.Run([]string{"--uri", uri, "--json", "backup", "--stream", target}, strings.NewReader(""), &stdout, &stderr)
+			testwire.Wait(t, done)
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if extra != "" {
+				if code != 1 || len(entries) != 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "path") {
+					t.Fatal(code, entries, stdout.String(), stderr.String())
+				}
+				return
+			}
+			saved, err := os.ReadFile(target)
+			if err != nil || code != 0 || len(entries) != 1 || !bytes.Equal(saved, data) || !strings.Contains(stdout.String(), `"tables":0,"files":4}`) {
+				t.Fatal(err, code, entries, stdout.String(), stderr.String())
 			}
 		})
 	}
