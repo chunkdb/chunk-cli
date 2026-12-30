@@ -330,6 +330,57 @@ func TestGroupPrintsPendingChanges(t *testing.T) {
 	}
 }
 
+// A copy that runs is one line of the text, and JSON has the fields of the
+// server. Without a copy the text says nothing.
+func TestGroupPrintsCopies(t *testing.T) {
+	bulk := testwire.Bulk
+	const none = "_\r\n"
+	waiting := testwire.Map("state", bulk("waiting"), "bytes", ":0\r\n", "total_bytes", none, "files", ":0\r\n", "total_files", none, "failed_tries", ":2\r\n", "idle_ms", ":61000\r\n")
+	running := testwire.Map("state", bulk("later_state"), "bytes", ":734003200\r\n", "total_bytes", ":2147483648\r\n", "files", ":812\r\n", "total_files", ":2400\r\n",
+		"failed_tries", ":0\r\n", "idle_ms", ":140\r\n", "later", ":1\r\n")
+	show := func(own string, members ...string) string {
+		progress := fmt.Sprintf("*%d\r\n", len(members))
+		for i, copied := range members {
+			id := string(rune('b' + i))
+			fields := []string{"member_id", bulk(id), "identity", bulk(testwire.MemberIdentity(id)), "connected", "#t\r\n", "matched_index", ":0\r\n",
+				"applied_index", ":0\r\n", "needs_snapshot", "#t\r\n"}
+			if copied != "" {
+				fields = append(fields, "copy", copied)
+			}
+			progress += testwire.Map(fields...)
+		}
+		fields := append(testwire.GroupFields("a", "leader", "a", 1), "voters", "*1\r\n"+testwire.GroupMember("a"), "progress", progress)
+		if own != "" {
+			fields = append(fields, "copy", own)
+		}
+		return testwire.Map(fields...)
+	}
+	var reply atomic.Value
+	group := testwire.ServeGroup(t, &testwire.Group{Answer: func(string, string) (string, bool) { return reply.Load().(string), false }})
+	reply.Store(show(none, waiting, running, none, ""))
+	want := "copies:\n  1) copy = b (" + testwire.MemberIdentity("b") + "), waiting, 0 bytes, 0 files, no movement for 61000 ms, 2 failed tries\n" +
+		"  2) copy = c (" + testwire.MemberIdentity("c") + "), later_state, 734003200 of 2147483648 bytes, 812 of 2400 files, no movement for 140 ms, 0 failed tries\n"
+	code, out, failure := runGroupCommand(t, group, "group")
+	if code != 0 || failure != "" || !strings.Contains(out, want) || strings.Count(out, "copy = ") != 2 || !strings.Contains(out, "needs_snapshot = true\n") {
+		t.Fatal(code, out, failure)
+	}
+	code, out, failure = runGroupCommand(t, group, "group", "--json")
+	if code != 0 || failure != "" || !strings.Contains(out, `"copy":null`) || !strings.Contains(out, `"copy":{"state":"waiting","bytes":0,"total_bytes":null,"files":0,"total_files":null,"failed_tries":2,"idle_ms":61000}`) ||
+		!strings.Contains(out, `"copy":{"state":"later_state","bytes":734003200,"total_bytes":2147483648,"files":812,"total_files":2400,"failed_tries":0,"idle_ms":140,"later":1}`) || strings.Contains(out, "copies") {
+		t.Fatal(code, out, failure)
+	}
+	for _, own := range []string{none, ""} {
+		reply.Store(show(own))
+		if code, out, failure := runGroupCommand(t, group, "group"); code != 0 || strings.Contains(out, "cop") {
+			t.Fatal(code, out, failure)
+		}
+	}
+	reply.Store(show(running))
+	if code, out, failure := runGroupCommand(t, group, "group"); code != 0 || !strings.Contains(out, "1) copy = a ("+testwire.MemberIdentity("a")+"), later_state, ") {
+		t.Fatal(code, out, failure)
+	}
+}
+
 // Earlier servers send more fields at login and in SHOW, later ones do not.
 func TestGroupOfAnEarlierServer(t *testing.T) {
 	older := []string{"elections_fenced", "#f\r\n", "mode", testwire.Bulk("synchronous"), "sync_writes", "#t\r\n"}
