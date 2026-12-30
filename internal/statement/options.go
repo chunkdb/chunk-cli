@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chunkdb/chunk-cli/v2/internal/connect"
 )
 
 // Options are given as global flags
@@ -30,12 +32,17 @@ type Options struct {
 	// NewPasswordFile holds the password of CREATE USER / ALTER USER ...
 	// PASSWORD.
 	NewPasswordFile string
+	// After is what the server must have before it runs a read or BEGIN.
+	After connect.Requirement
+	// Position prints the position of the reply after it.
+	Position bool
 }
 
 // parseLineOptions takes the options at the start of a shell line
 // (`--json`, `--blocks`, `--in <file>`, `--in-null <n>`, `--id <id>`,
-// `--out <file>`, `--new-password-file <file>`) and returns them with the statement that
-// follows, unchanged.
+// `--out <file>`, `--new-password-file <file>`, `--after-position <position>`,
+// `--after-latest`, `--within <duration>`, `--position`) and returns them with
+// the statement that follows, without an AFTER clause before it.
 func parseLineOptions(line string, defaults Options) (Options, string, error) {
 	opts := defaults
 	lineIn := false
@@ -48,7 +55,11 @@ func parseLineOptions(line string, defaults Options) (Options, string, error) {
 			opts.JSON = true
 		case "--blocks":
 			opts.Blocks = true
-		case "--in", "--in-null", "--id", "--out", "--new-password-file":
+		case "--position":
+			opts.Position = true
+		case "--after-latest":
+			opts.After.Latest = true
+		case "--in", "--in-null", "--id", "--out", "--new-password-file", "--after-position", "--within":
 			file, remaining, _ := strings.Cut(after, " ")
 			if file == "" {
 				if word == "--in-null" {
@@ -56,6 +67,9 @@ func parseLineOptions(line string, defaults Options) (Options, string, error) {
 				}
 				if word == "--id" {
 					return opts, "", errors.New("--id needs a request ID")
+				}
+				if word == "--after-position" || word == "--within" {
+					return opts, "", fmt.Errorf("%s needs a value", word)
 				}
 				return opts, "", fmt.Errorf("%s needs a file", word)
 			}
@@ -70,6 +84,14 @@ func parseLineOptions(line string, defaults Options) (Options, string, error) {
 					add = opts.AddInNull
 				}
 				if err := add(file); err != nil {
+					return opts, "", err
+				}
+			case "--after-position":
+				if err := opts.After.SetPosition(file); err != nil {
+					return opts, "", err
+				}
+			case "--within":
+				if err := opts.After.SetWithin(file); err != nil {
 					return opts, "", err
 				}
 			case "--id":
@@ -88,7 +110,19 @@ func parseLineOptions(line string, defaults Options) (Options, string, error) {
 	if rest == "" {
 		return opts, "", errors.New("no statement after the options")
 	}
-	return opts, rest, nil
+	if err := opts.CheckAfter(); err != nil {
+		return opts, "", err
+	}
+	rest, err := opts.After.Cut(rest)
+	return opts, rest, err
+}
+
+// CheckAfter refuses options that contradict each other.
+func (o Options) CheckAfter() error {
+	if o.After.Latest && o.After.Position != "" {
+		return errors.New("use --after-position or --after-latest, not both")
+	}
+	return nil
 }
 
 const maxInParameter = 65535

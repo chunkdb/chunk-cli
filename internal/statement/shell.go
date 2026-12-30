@@ -94,7 +94,9 @@ func RunShell(session *connect.Session, term output.Console, stdout io.Writer, d
 
 const shellHelp = `Type one CQL statement per line; exit or quit leaves the shell.
 A line may start with --json, --blocks, --in <file>, --in <n>=<file>, --in-null <n>,
---id <id>, --out <file> or --new-password-file <file>.
+--id <id>, --out <file> or --new-password-file <file>. Before a read or BEGIN also
+--after-position <position> or --after-latest, with --within <duration>.
+--position prints the position of the reply.
 
 Data
   GET BLOCK, SET BLOCK, DELETE BLOCK, GET CHUNK, SET CHUNK, GET AREA [WHERE],

@@ -47,6 +47,11 @@ chunk-cli help
 | `--in-null <n>` | Supply NULL as parameter `$n`; can be mixed with numbered files |
 | `--id <id>` | Request ID of SET BLOCK, DELETE BLOCK, SET CHUNK, a transaction or SHOW COMMIT, 1 to 64 bytes. The CLI adds the `ID $n` clause. See [Request IDs](TRANSACTIONS.md#request-ids). |
 | `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. With `--managed`, also search this long for a leader before the request is sent. Off by default. |
+| `--after-position <position>` | Run a read or a transaction file once the server has everything up to this [position](CONNECTION.md#read-after-a-write) |
+| `--after-latest` | Run it on the leader after every write acknowledged so far |
+| `--within <duration>` | The longest wait for either, from `0s` to `1m`; default `1s` |
+| `--position` | Print the position of the reply. With `--json` print `{position, position_index, reply}`. |
+| `--read-own-writes` | Make each read of the shell see its earlier writes, also after a change of the leader |
 | `--out <file>` | Write reply bytes to a file |
 | `--new-password-file <file>` | Read the new password for CREATE USER PASSWORD or ALTER USER [ADD] PASSWORD |
 
@@ -57,7 +62,7 @@ Without `--uri` the CLI connects to `chunk://127.0.0.1:4242/`.
 See [Connection](CONNECTION.md) for password precedence.
 
 The shell accepts one statement per line, plus `exit`, `quit`, and `help`.
-Per-line options are `--json`, `--blocks`, `--in`, `--in-null`, `--id`, `--out` and `--new-password-file`.
+Per-line options are `--json`, `--blocks`, `--in`, `--in-null`, `--id`, `--after-position`, `--after-latest`, `--within`, `--position`, `--out` and `--new-password-file`.
 A line's own `--in` or `--in-null` replaces the inputs given on the command line.
 Type `help` in the shell for the statement list.
 
@@ -153,6 +158,7 @@ See [Apply replication and catalog pushes](FEED.md#apply-replication-and-catalog
 | `INVALID_ARGUMENT reason=id_transcript` | A statement of a transaction with an ID was refused before it ran | Run the whole transaction again with the same ID. |
 | `INTERNAL reason=transaction_recovery` | An earlier commit is unsettled, so the server takes no new ID or multi-table commit | Restart the server, then repeat the request. |
 | `INVALID_ARGUMENT` with `reason=group_required`, `group_incomplete` or `group_position` | A push is one part of a transaction over several tables | Send the pushes of all its tables [together](FEED.md#apply-replication-and-catalog-pushes). |
+| `TIMEOUT reason=position_timeout` | The server did not reach the position of `--after-position` in time. The read did not run. | Ask another member, or raise `--within`. |
 | "needs a server with the feature ..." | The server's greeting does not list the feature. Nothing was sent. | Use a newer server. |
 | `CONFLICT reason=history_limit` | Retained transaction states reached the table or server history limit | Rerun the whole transaction. |
 

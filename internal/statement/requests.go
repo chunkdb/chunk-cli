@@ -38,6 +38,14 @@ func withRequestID(statement, id string) (string, error) {
 	return "", errors.New("--id applies to SET BLOCK, DELETE BLOCK, SET CHUNK, BEGIN, SHOW COMMIT and transaction files")
 }
 
+// requireAfter refuses an AFTER clause that the server does not know.
+func requireAfter(info *chunkclient.ServerInfo, after string) error {
+	if after == "" || info == nil || info.Supports(chunkclient.ReadPositions) {
+		return nil
+	}
+	return fmt.Errorf("AFTER needs a server with the feature %s, which this server does not report; nothing was sent", chunkclient.ReadPositions)
+}
+
 // requireFeatures refuses a statement the server cannot run by the features
 // of its HELLO reply, before anything is sent.
 func requireFeatures(info *chunkclient.ServerInfo, statement string, parameters [][]byte) error {

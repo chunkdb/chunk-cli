@@ -191,3 +191,55 @@ func AreaCopy(statement string) bool {
 	verb, _ := Word(statement)
 	return strings.EqualFold(verb, "COPY") || strings.EqualFold(verb, "MOVE")
 }
+
+// CutAfter splits an AFTER clause, which requires a read position, from the
+// statement behind it. The prefix is empty without such a clause. It reports
+// false for a clause that it cannot split.
+func CutAfter(statement string) (prefix string, latest bool, rest string, ok bool) {
+	line := strings.TrimLeft(statement, " \t")
+	rest = line
+	word := func(name string) bool {
+		trimmed := strings.TrimLeft(rest, " \t")
+		if trimmed == "" || !routingLetter(trimmed[0]) {
+			return false
+		}
+		found, tail := Word(trimmed)
+		if !strings.EqualFold(found, name) {
+			return false
+		}
+		rest = tail
+		return true
+	}
+	if !word("AFTER") {
+		return "", false, statement, true
+	}
+	if latest = word("LATEST"); !latest {
+		if !word("POSITION") {
+			return "", false, "", false
+		}
+		text := afterText.FindString(rest)
+		if text == "" {
+			return "", false, "", false
+		}
+		rest = rest[len(text):]
+	}
+	if word("WITHIN") {
+		rest = strings.TrimLeft(rest, " \t")
+		tail := strings.TrimLeft(rest, "0123456789")
+		if len(tail) == len(rest) {
+			return "", false, "", false
+		}
+		rest = tail
+	}
+	prefix = line[:len(line)-len(rest)]
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" || !routingLetter(rest[0]) {
+		return "", false, "", false
+	}
+	if next, _ := Word(rest); strings.EqualFold(next, "AFTER") {
+		return "", false, "", false
+	}
+	return prefix, latest, rest, true
+}
+
+var afterText = regexp.MustCompile(`^[ \t]*'(?:[^']|'')*'`)

@@ -117,6 +117,26 @@ func inline(v chunkclient.Value) bool {
 	return true
 }
 
+// PrintPosition prints a printed reply with its position, which is NULL when
+// the server reports none.
+func PrintPosition(w io.Writer, reply []byte, position chunkclient.ReadPosition, json bool) error {
+	if !json {
+		text := position.Text
+		if text == "" {
+			text = "NULL"
+		}
+		_, err := fmt.Fprintf(w, "%sposition = %s\n", reply, text)
+		return err
+	}
+	fields := OrderedMap{{Key: "position"}, {Key: "position_index"}, {Key: "reply", Value: rawJSON(bytes.TrimSpace(reply))}}
+	if position.Text != "" {
+		fields[0].Value, fields[1].Value = position.Text, position.Index
+	}
+	return WriteJSON(w, fields)
+}
+
+type rawJSON = json.RawMessage
+
 func PrintReply(w io.Writer, v chunkclient.Value, json bool) error {
 	if json {
 		return WriteJSON(w, JSONValue(v, nil))

@@ -329,16 +329,20 @@ func readLine(r *bufio.Reader) (string, error) {
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		if errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("connection closed by the server: %w", err)
-		}
-		return "", fmt.Errorf("read reply: %w", err)
+		return "", readFailure(err)
 	}
 	line, ok := strings.CutSuffix(string(buf), "\r\n")
 	if !ok {
 		return "", fmt.Errorf("reply line is not terminated by CRLF: %q", line)
 	}
 	return line, nil
+}
+
+func readFailure(err error) error {
+	if errors.Is(err, io.EOF) {
+		return fmt.Errorf("connection closed by the server: %w", err)
+	}
+	return fmt.Errorf("read reply: %w", err)
 }
 
 func aggregateCount(body string) (int, error) {

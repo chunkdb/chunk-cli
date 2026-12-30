@@ -55,7 +55,8 @@ type Transaction struct {
 
 // control runs BEGIN, COMMIT or ROLLBACK and prints its reply: OK, or what
 // COMMIT gave: one revision, or the transaction and a revision per table.
-func (t *Transaction) control(client *chunkclient.Client, control txnControl, statement string, opts Options, stdout io.Writer) error {
+// The AFTER clause goes before BEGIN.
+func (t *Transaction) control(client *chunkclient.Client, control txnControl, after, statement string, opts Options, stdout io.Writer) error {
 	if opts.Out != "" {
 		return fmt.Errorf("%s takes no --out", control)
 	}
@@ -89,10 +90,13 @@ func (t *Transaction) control(client *chunkclient.Client, control txnControl, st
 		}
 		parameters = append(parameters, []byte(opts.ID))
 	}
+	if err := requireAfter(client.Info(), after); err != nil {
+		return err
+	}
 	if err := requireFeatures(client.Info(), statement, parameters); err != nil {
 		return err
 	}
-	reply, err := client.Do(statement, parameters...)
+	reply, err := limitedStatement(client, after, statement, nil, parameters)
 	t.open = client.InTransaction()
 	if err == nil {
 		if control == Begin {

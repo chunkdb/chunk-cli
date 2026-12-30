@@ -49,6 +49,15 @@ Options:
   --retry-id <duration>     repeat a request with an ID for this long when its
                             outcome is unknown (default: never); with --managed
                             also the time to find a leader before it is sent
+  --after-position <position>
+                            run a read or a transaction file once the server has
+                            everything up to this position
+  --after-latest            run it on the leader after every acknowledged write
+  --within <duration>       the longest wait for either (default 1s)
+  --position                print the position of the reply, in --json as
+                            {"position", "position_index", "reply"}
+  --read-own-writes         make each read of the shell see its earlier writes,
+                            also after a change of the leader
   --out <file>              save reply bytes (such as GET CHUNK or BACKUP STREAM)
   --new-password-file <file>
                             the password of CREATE USER <name> PASSWORD and

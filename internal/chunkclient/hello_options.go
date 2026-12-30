@@ -28,9 +28,9 @@ func normalizeSessionOptions(options map[string]Value) (map[string]Value, error)
 			return nil, fmt.Errorf("HELLO: unsupported value for %s", name)
 		}
 		switch name {
-		case "block_value_lookup":
+		case "block_value_lookup", "positions":
 			if value.Kind != KindBool {
-				return nil, fmt.Errorf("HELLO: block_value_lookup needs a boolean")
+				return nil, fmt.Errorf("HELLO: %s needs a boolean", name)
 			}
 		case "client_name":
 			if value.Kind != KindBulk || !utf8.Valid(value.Bulk) {
@@ -142,7 +142,7 @@ func parseHelloExtensions(reply Value, info *ServerInfo) error {
 				if _, dup := info.Options[name]; dup {
 					return bad("duplicate option")
 				}
-				if name == "client_name" || name == "default_tag" || name == "statement_timeout_ms" || name == "block_value_lookup" {
+				if name == "client_name" || name == "default_tag" || name == "statement_timeout_ms" || name == "block_value_lookup" || name == "positions" {
 					if _, err := normalizeSessionOptions(map[string]Value{name: pair.Value}); err != nil {
 						return err
 					}

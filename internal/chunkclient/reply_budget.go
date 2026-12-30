@@ -35,9 +35,14 @@ type replyBudget struct {
 	limits    ReplyLimits
 	remaining uint64
 	slots     uint64
+	// attribute marks the budget of an attribute before a reply.
+	attribute bool
 }
 
 func (b *replyBudget) exceed(reason string) error {
+	if b.attribute {
+		return fmt.Errorf("the attribute before a reply exceeds %d bytes", maxAttributeBytes)
+	}
 	if b.limits.BlockValueColumns > 0 {
 		return &replyLimitError{fmt.Sprintf("GET BLOCKS reply exceeds its %d-byte or %d-row bound: %s", b.limits.MaxBytes, b.limits.MaxAreaChunks, reason)}
 	}

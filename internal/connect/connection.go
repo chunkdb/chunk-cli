@@ -417,6 +417,13 @@ func Dial(ctx context.Context, opts Options, endpoint chunkuri.Parsed, login chu
 			return nil, errors.New("HELLO: server did not apply block_value_lookup=true")
 		}
 	}
+	// In a managed group only the member that serves the session counts.
+	if !opts.Managed {
+		if err := checkPositions(opts, client.Info()); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
 	return client, nil
 }
 
