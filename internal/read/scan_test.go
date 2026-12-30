@@ -148,8 +148,17 @@ func TestScanAreaSelector(t *testing.T) {
 	if ball.Kind != statementScanChunks || ball.scanArea == nil || !ball.scanArea.around || ball.scanArea.radius != 1 || len(ball.Columns) != 1 {
 		t.Fatal(ball)
 	}
+	clipped := Classify(`SCAN CHUNKS FROM world AREA AROUND 0 2 0 RADIUS 3 WITHIN -9 0 -9 TO 0 9 9 SINCE 3 WITH DATA`)
+	if clipped.Kind != statementScanChunks || clipped.scanArea == nil || !clipped.scanArea.around {
+		t.Fatal(clipped)
+	}
+	out.Reset()
+	if err := printChunkScan(&out, schema, clipped, reply, Options{}); err != nil || !strings.Contains(out.String(), "chunk -1 2 0\n") {
+		t.Fatal(out.String(), err)
+	}
 	// The page holds -1 2 0, which lies outside each of these areas.
 	for _, statement := range []string{
+		`SCAN CHUNKS FROM world AREA AROUND 0 2 0 RADIUS 3 WITHIN 0 0 -9 TO 9 9 9 SINCE 3 WITH DATA`,
 		`SCAN CHUNKS FROM world AREA AROUND 0 1 0 RADIUS 1 SINCE 3 WITH DATA`,
 		`SCAN CHUNKS FROM world AREA 0 0 -1 TO 0 0 0 SINCE 3 WITH DATA`,
 		`SCAN CHUNKS FROM world AREA -5 -5 TO 5 5 SINCE 3 WITH DATA`,

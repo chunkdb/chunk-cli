@@ -186,6 +186,21 @@ func AreaWrite(statement string) bool {
 	return false
 }
 
+// ClipsBall recognizes WITHIN after the radius of an AREA AROUND.
+func ClipsBall(statement string) bool {
+	tokens := ReplyTokens(statement)
+	for i := range tokens {
+		if !TokenIs(tokens, i, "WITHIN") || i < 6 || !TokenIs(tokens, i-2, "RADIUS") {
+			continue
+		}
+		if TokenIs(tokens, i-5, "AROUND") && TokenIs(tokens, i-6, "AREA") ||
+			i > 6 && TokenIs(tokens, i-6, "AROUND") && TokenIs(tokens, i-7, "AREA") {
+			return true
+		}
+	}
+	return false
+}
+
 // AreaCopy recognizes COPY and MOVE.
 func AreaCopy(statement string) bool {
 	verb, _ := Word(statement)

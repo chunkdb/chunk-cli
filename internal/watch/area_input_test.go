@@ -63,6 +63,7 @@ func TestWatchAreaReplacementWire(t *testing.T) {
 
 func TestInvalidWatchAreaControls(t *testing.T) {
 	for _, line := range []string{"UNWATCH", "WATCH AREA", "WATCH AREA 1 0 TO 0 0", "WATCH AREA 0 0 TO 0 0, AREA 0 0 0 TO 0 0 0", "WATCH AREA 0 0 TO 0 0 CHUNKS",
+		"WATCH AREA AROUND 0 0 RADIUS 1 WITHIN 0 0 TO 1 1", "WATCH AREA 0 0 TO 1 1 WITHIN 0 0 TO 1 1",
 		"WATCH AREA 0 0 TO 0 0" + strings.Repeat(", AREA 0 0 TO 0 0", 64)} {
 		if _, err := parseWatchAreaCommand(line); err == nil {
 			t.Fatal("accepted", line)

@@ -20,11 +20,15 @@ var areaReadPrefix = regexp.MustCompile(`(?i)^[ \t]*GET[ \t]+(?:AREA|BLOCKS)\b`)
 
 func isAreaReadStatement(statement string) bool { return areaReadPrefix.MatchString(statement) }
 
+// areaPageRequest selects the chunks of the box from first to last. With
+// around only those within radius of center: the box is then WITHIN, or every
+// coordinate without it.
 type areaPageRequest struct {
 	dims      int
 	first     [3]int64
 	last      [3]int64
 	around    bool
+	center    [3]int64
 	radius    uint64
 	limit     uint64
 	after     *[3]int64
@@ -102,23 +106,38 @@ func ReplyLimits(server *chunkclient.ServerInfo, statement string, info Info) (*
 func parseAreaSelector(tokens []string) *areaPageRequest {
 	request := &areaPageRequest{}
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "AROUND") {
-		request.around = true
-		request.dims = len(tokens) - 3
-		if request.dims != 2 && request.dims != 3 || !strings.EqualFold(tokens[len(tokens)-2], "RADIUS") {
+		at := 1
+		for at < len(tokens) && !strings.EqualFold(tokens[at], "RADIUS") {
+			at++
+		}
+		request.dims = at - 1
+		if request.dims != 2 && request.dims != 3 || at+1 >= len(tokens) {
 			return nil
 		}
+		request.around = true
 		for axis := range request.dims {
 			value, err := strconv.ParseInt(tokens[axis+1], 10, 64)
 			if err != nil {
 				return nil
 			}
-			request.first[axis] = value
+			request.center[axis] = value
+			request.first[axis], request.last[axis] = math.MinInt64, math.MaxInt64
 		}
-		radius, err := strconv.ParseUint(tokens[len(tokens)-1], 10, 63)
+		radius, err := strconv.ParseUint(tokens[at+1], 10, 63)
 		if err != nil {
 			return nil
 		}
 		request.radius = radius
+		if clip := tokens[at+2:]; len(clip) != 0 {
+			if !strings.EqualFold(clip[0], "WITHIN") {
+				return nil
+			}
+			box := parseAreaSelector(clip[1:])
+			if box == nil || box.around || box.dims != request.dims {
+				return nil
+			}
+			request.first, request.last = box.first, box.last
+		}
 		return request
 	}
 	request.dims = (len(tokens) - 1) / 2
@@ -149,81 +168,101 @@ func CoordLess(first, last [3]int64, dims int) bool {
 }
 
 func (r *areaPageRequest) contains(point [3]int64) bool {
-	if !r.around {
-		for axis := range r.dims {
-			if point[axis] < r.first[axis] || point[axis] > r.last[axis] {
-				return false
-			}
-		}
-		return true
-	}
-	var sum, distance, center, radius big.Int
-	radius.SetUint64(r.radius)
-	radius.Mul(&radius, &radius)
 	for axis := range r.dims {
+		if point[axis] < r.first[axis] || point[axis] > r.last[axis] {
+			return false
+		}
+	}
+	return !r.around || r.radiusLeft(point, r.dims).Sign() >= 0
+}
+
+// radiusLeft is the square of the radius without the squared distances of
+// every axis but except. It is negative if they already exceed the radius.
+func (r *areaPageRequest) radiusLeft(point [3]int64, except int) *big.Int {
+	left := new(big.Int).SetUint64(r.radius)
+	left.Mul(left, left)
+	var distance, center big.Int
+	for axis := range r.dims {
+		if axis == except {
+			continue
+		}
 		distance.SetInt64(point[axis])
-		center.SetInt64(r.first[axis])
+		center.SetInt64(r.center[axis])
 		distance.Sub(&distance, &center)
-		distance.Mul(&distance, &distance)
-		sum.Add(&sum, &distance)
+		left.Sub(left, distance.Mul(&distance, &distance))
 	}
-	return sum.Cmp(&radius) <= 0
+	return left
 }
 
-func areaClipped(value *big.Int) int64 {
-	if value.IsInt64() {
-		return value.Int64()
-	}
-	if value.Sign() < 0 {
-		return math.MinInt64
-	}
-	return math.MaxInt64
-}
-
-func areaInterval(center int64, radius *big.Int) (int64, int64) {
-	var value, distance big.Int
-	value.SetInt64(center)
-	distance.Sub(&value, radius)
-	first := areaClipped(&distance)
-	distance.Add(&value, radius)
-	return first, areaClipped(&distance)
-}
-
-func (r *areaPageRequest) bounds(point [3]int64, axis int) (int64, int64) {
-	if !r.around {
-		return r.first[axis], r.last[axis]
-	}
-	var remaining, offset, center big.Int
-	remaining.SetUint64(r.radius)
-	remaining.Mul(&remaining, &remaining)
-	for previous := 0; previous < axis; previous++ {
-		offset.SetInt64(point[previous])
-		center.SetInt64(r.first[previous])
-		offset.Sub(&offset, &center)
-		offset.Mul(&offset, &offset)
-		remaining.Sub(&remaining, &offset)
-	}
-	remaining.Sqrt(&remaining)
-	return areaInterval(r.first[axis], &remaining)
-}
-
-func (r *areaPageRequest) firstPoint() [3]int64 {
+// nearest is the cell of the box closest to the center of a ball. The ball has
+// a cell in the box only if it has this one.
+func (r *areaPageRequest) nearest() [3]int64 {
 	var point [3]int64
 	for axis := range r.dims {
-		point[axis], _ = r.bounds(point, axis)
+		point[axis] = min(max(r.center[axis], r.first[axis]), r.last[axis])
 	}
 	return point
 }
 
+// bounds returns the lowest and highest value of axis among the cells that
+// share the earlier axes of point. Such a cell must exist.
+func (r *areaPageRequest) bounds(point [3]int64, axis int) (int64, int64) {
+	first, last := r.first[axis], r.last[axis]
+	if !r.around {
+		return first, last
+	}
+	closest := r.nearest()
+	copy(closest[:axis], point[:axis])
+	reach := r.radiusLeft(closest, axis)
+	reach.Sqrt(reach)
+	center := big.NewInt(r.center[axis])
+	if low := new(big.Int).Sub(center, reach); low.IsInt64() {
+		first = max(first, low.Int64())
+	}
+	if high := new(big.Int).Add(center, reach); high.IsInt64() {
+		last = min(last, high.Int64())
+	}
+	return first, last
+}
+
+// lowest sets the axes of point from axis on to its first cell.
+func (r *areaPageRequest) lowest(point [3]int64, axis int) *[3]int64 {
+	for ; axis < r.dims; axis++ {
+		point[axis], _ = r.bounds(point, axis)
+	}
+	return &point
+}
+
+// firstPoint returns the first requested cell, or nil without one.
+func (r *areaPageRequest) firstPoint() *[3]int64 {
+	if !r.contains(r.nearest()) {
+		return nil
+	}
+	if r.after != nil {
+		return r.nextPoint(*r.after)
+	}
+	return r.lowest([3]int64{}, 0)
+}
+
+// nextPoint returns the first cell after point, which can lie outside the
+// area, or nil without one. The area must have a cell.
 func (r *areaPageRequest) nextPoint(point [3]int64) *[3]int64 {
-	for axis := r.dims - 1; axis >= 0; axis-- {
-		_, last := r.bounds(point, axis)
-		if point[axis] < last {
+	var last [3]int64
+	axis := 0
+	for ; axis < r.dims; axis++ {
+		var first int64
+		first, last[axis] = r.bounds(point, axis)
+		if point[axis] < first {
+			return r.lowest(point, axis)
+		}
+		if point[axis] > last[axis] {
+			break
+		}
+	}
+	for axis--; axis >= 0; axis-- {
+		if point[axis] < last[axis] {
 			point[axis]++
-			for later := axis + 1; later < r.dims; later++ {
-				point[later], _ = r.bounds(point, later)
-			}
-			return &point
+			return r.lowest(point, axis+1)
 		}
 	}
 	return nil
@@ -298,9 +337,6 @@ func printAreaPage(w io.Writer, schema *chunkclient.Schema, info Info, reply chu
 		}
 	} else if after.Kind != chunkclient.KindNull {
 		return bad("a completed page must have a null cursor")
-	}
-	if request.after != nil && !request.contains(*request.after) {
-		return bad("requested continuation is outside the selector")
 	}
 	valid, err := request.validProgressChecked(cursor, limit, opts.areaCheckpoint)
 	if err != nil {
