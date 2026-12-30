@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/chunkdb/chunk-cli/v2/internal/output"
 	"github.com/chunkdb/chunk-cli/v2/internal/watch"
 )
+
+var memoryAddress = regexp.MustCompile(`0x[0-9a-f]+`)
 
 // An error of a URI must not show any part of the password, whatever is wrong
 // with the URI: a log can keep the error. The steps below run before a dial.
@@ -73,6 +76,8 @@ func TestURIErrorsHidePassword(t *testing.T) {
 					for e := err; e != nil; e = errors.Unwrap(e) {
 						shown += fmt.Sprintf("%v %+v %#v", e, e, e)
 					}
+					// An address in memory can have the same digits as the password.
+					shown = memoryAddress.ReplaceAllString(shown, "")
 					for _, part := range []string{"Se3", "cR8", "se3", "cr8", "4711", "99999"} {
 						if strings.Contains(shown, part) {
 							t.Fatalf("%s: the error of %q shows %q: %s", name, raw, part, shown)
