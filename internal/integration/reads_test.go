@@ -170,6 +170,21 @@ func TestServerLookupAndTaggedReturningProjections(t *testing.T) {
 	if got := s.ok(t, "--json", testwire.RectangularBlockPage); got != `{"chunks":[],"more":true,"after":[-1,0,0]}`+"\n" {
 		t.Fatal(got)
 	}
+	if strings.Contains(s.ok(t, "hello"), "explain") {
+		const lookup = "EXPLAIN GET BLOCKS FROM world WHERE n >= 2 AND text = 'wet'"
+		if got := s.ok(t, "--json", lookup); got != `{"statement":"GET BLOCKS","table":"world","access":"index","index":{"name":"by_n","column":"n","prefix":null,"ranges":[{"low":2,"include_low":true,"high":null,"include_high":true}]},"residual":"text = 'wet'","reason":null,"detail":null,"allow_scan":"not_needed","refused":false}`+"\n" {
+			t.Fatal(got)
+		}
+		if got := s.ok(t, "EXPLAIN GET BLOCKS FROM world WHERE text = 'wet'"); !strings.Contains(got, "access = scan\nindex = NULL\nresidual = text = 'wet'\nreason = no_index\n") || !strings.HasSuffix(got, "allow_scan = needed\nrefused = true\n") {
+			t.Fatal(got)
+		}
+		for _, read := range []string{"GET AREA 0 0 0 TO 0 0 0 FROM world", "SCAN CHUNKS FROM world", "AGGREGATE CHUNK 0 0 0 FROM world COUNT(*)"} {
+			if got := s.ok(t, "EXPLAIN "+read); !strings.Contains(got, "reason = statement_scans\n") || !strings.HasSuffix(got, "allow_scan = not_needed\nrefused = false\n") {
+				t.Fatal(got)
+			}
+		}
+		s.fails(t, "NO_TABLE", "EXPLAIN SCAN CHUNKS FROM missing")
+	}
 	tagFile := filepath.Join(t.TempDir(), "tag")
 	if err := os.WriteFile(tagFile, nil, 0o600); err != nil {
 		t.Fatal(err)

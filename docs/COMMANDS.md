@@ -83,6 +83,7 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - `GET AREA` and rectangular `GET BLOCKS` with `SCALE k USING reduction` print `scale = k USING reduction`. Reductions are MAX, MIN, MODE, FIRST and ANY. Presence counts and `--blocks` rows count samples. Each sample's coordinates give the lowest block coordinate of its group on every axis. JSON includes `scale` and `reduction`.
 - `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}`. Each row contains `x`, `y`, optional `z` and a `values` object keyed by the selected column names, as in `{"x":2,"y":3,"values":{"x":9}}`.
 - GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
+- `EXPLAIN` prints how a read finds its blocks. See [Check how a read runs](#check-how-a-read-runs).
 - Writes print the affected chunk's new version.
 - Area writes and `SET CHUNKS` print `chunks`, `blocks` and `versions`, a list of `[cx, cy, version]` or `[cx, cy, cz, version]`. JSON prints `{chunks,blocks,versions}`. With `RETURNING` the rows follow in the form of SET BLOCK. Inside a transaction `versions` is null.
 - `COMMIT` prints one revision, or `txn` and `versions` with a revision for each written table when it wrote several tables or had an ID. `SHOW COMMIT` adds `durability` and prints `NULL` for an unknown ID.
@@ -387,6 +388,41 @@ If the server reports `reason=no_index` or `reason=index_unavailable`, use a qua
 
 `DESCRIBE world` lists each index with its column and state. A build in progress shows its chunk counts there and in SHOW CONNECTIONS under `chunks_done` and `chunks_total`. Watch the catalog for a table `alter` when the definition is published or dropped. To remove the index, use `DROP INDEX by_kind ON world`. See [secondary index statements](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/tables/secondary-indexes.md).
 
+## Check how a read runs
+
+Put `EXPLAIN` in front of a complete GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE statement, with the same options and parameters. It prints how the read finds its blocks, without reading a chunk. The server must report the `explain` feature.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "EXPLAIN GET BLOCKS FROM world WHERE kind = 3 AND name = 'door'"
+```
+
+With the index `by_kind` this prints:
+
+```text
+statement = GET BLOCKS
+table = world
+access = index
+index:
+  name = by_kind
+  column = kind
+  prefix = NULL
+  ranges:
+    1) low = 3, include_low = true, high = 3, include_high = true
+residual = name = 'door'
+reason = NULL
+detail = NULL
+allow_scan = not_needed
+refused = false
+```
+
+- `access` is `index` or `scan`. `reason` and `detail` say why a read scans.
+- `residual` is the part of the condition that the ranges do not decide.
+- `refused = true` means that the read as written fails with `INVALID_ARGUMENT` and this `reason`. EXPLAIN itself succeeds.
+- A `NULL` bound is open. Text bounds print quoted, and bounds that are not text print as `x'hex'`. A prefix index can cut a text bound inside a character.
+- JSON prints the same fields. A bound that is not valid UTF-8 is an object such as `{"hex":"61ff"}`.
+
+See [Explain a read](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/blocks/explain.md) for every field and reason.
+
 ## Statements
 
 Use a quoted statement in a one-shot invocation or enter it on its own shell line. Transactions, streams and login use the forms below.
@@ -395,6 +431,7 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | --- | --- |
 | GET BLOCK, SET BLOCK, DELETE BLOCK, AGGREGATE CHUNK, AREA or BLOCKS | Statement. Use `--in` for `$n` values. |
 | GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
+| EXPLAIN | Put it in front of GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE. See [Check how a read runs](#check-how-a-read-runs). |
 | SET AREA, SET BLOCKS, DELETE AREA, DELETE BLOCKS, SET CHUNKS | Statement. See [Write areas and several chunks](#write-areas-and-several-chunks). |
 | PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
 | TAG | Append `TAG $n` to a write and pass its bytes with `--in`. See [Tag a write](FEED.md#tag-a-write). |

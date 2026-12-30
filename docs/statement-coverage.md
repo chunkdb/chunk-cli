@@ -4,7 +4,7 @@ This audit covers chunkdb `fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228` from `origi
 
 **Statement** means `chunk-cli [options] "<CQL>"` or a line in `chunk-cli shell`. [The statement executor][exec] sends the original CQL. Use the stream and transaction commands where the server keeps state on a connection. Coordinates below take two or three axes as required by the table. Options through the generic command retain server syntax and ordering rules.
 
-The baseline predates area writes, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT and synchronous groups. Their rows describe servers that report the named HELLO feature.
+The baseline predates EXPLAIN, area writes, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT and synchronous groups. Their rows describe servers that report the named HELLO feature.
 
 Use a single endpoint for all `IF VERSION` guards, connection IDs and peer commands. See [address selection](CONNECTION.md#several-addresses-for-one-table).
 
@@ -24,6 +24,7 @@ Use a single endpoint for all `IF VERSION` guards, connection IDs and peer comma
 | `SET CHUNK ... META assignments` or `SET CHUNK ... BLOCKS (SET point assignments), (DELETE point), ...`<br>same IF/PUBLISH/TAG clauses | Statement → [executor][exec] |
 | `AGGREGATE CHUNK`, `AREA ... TO ...`, `AREA AROUND ... RADIUS ...` or `BLOCKS ... TO ...`, `FROM table` and `COUNT(*)`, `SUM/MIN/MAX/AVG(column)` list<br>`WHERE` and `BY CHUNK` | Statement → [aggregate output][aggregate] |
 | `SCAN CHUNKS FROM table`, `AREA ... TO ...` or `AREA AROUND ... RADIUS ...` immediately after the table, or `BLOCKS ... TO ...` in the option list<br>`LIMIT`, `AFTER chunk_coord`, `SINCE revision`, `WITH DATA`, `COLUMNS name,...` or `COLUMNS (name,...)`, `WHERE` | Statement → [scan page][scan] and [forms/tombstones][scan-data]. COLUMNS requires WITH DATA, as does SINCE combined with WHERE or BLOCKS. |
+| `EXPLAIN` before GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE | Statement on a server with `explain`, `--in` for WHERE parameters → [read plan][read-plan] |
 | `COMPACT TOMBSTONES table BEFORE revision`<br>`SHOW TABLE STATS table` | Statement → [statement reply dispatch][dispatch] |
 | `CREATE TABLE [IF NOT EXISTS] table (definitions)`<br>2D/3D `CHUNK` and `LARGE` geometry, `CHUNK COLUMNS`, inline and table `CHECK [name] (condition)`, `WITH` options | Statement → [executor][exec]. Types are `uN`, `iN`, `bool`, `f32`, `f64`, `bits(N)`, `text(N)` and `bytes(N)`. Definition options are `NULL`, `REQUIRED` and `DEFAULT literal/COMMIT_TIME` as allowed by the column domain. |
 | `ALTER TABLE table ADD [CHUNK] COLUMN [IF NOT EXISTS] definition`<br>`DROP [CHUNK] COLUMN [IF EXISTS] column`<br>`RENAME [CHUNK] COLUMN old TO new`<br>`ADD CHECK [name] (condition)`<br>`DROP CHECK [IF EXISTS] name` | Statement → [executor][exec] |
@@ -79,6 +80,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | GET CHUNK null or bulk CKCF. Full, 2D/3D, projected, transaction-private, retained empty/tombstone form, chunk-column section and unknown sections | [Checked CKCF decoder][form] → [chunk output][chunk]. Includes producing version/time, schema version, presence, typed metadata/rows and explicit third world axis where active. |
 | GET AREA / rectangular GET BLOCKS list of `[cx,cy(,cz),form]`, or `{chunks,more,after}` with chunk-coordinate cursor<br>WITH SCHEMA wraps either as `[schema_version,entries_or_page]` | [Typed area output][area], [page][page] and [metadata][metadata]. Empty pages may have continuations. |
 | Partial forms in WHERE or BLOCKS reads, and SCALE forms with reduction, sample dimensions and sample-coordinate origin | [Area output][area] and [CKCF decoder][form]. Clipping/filtering changes presence. The projection and private flags are independent. Section 7 encodes downsampling. |
+| EXPLAIN `{statement,table,access,index,residual,reason,detail,allow_scan,refused}`, with a nullable index of `{name,column,prefix,ranges}` | [Plan validator][read-plan] and [plan output][read-plan-output]. |
 | AGGREGATE map keyed by function or BY CHUNK `[cx,cy(,cz),results...]` rows<br>count, exact sums, doubles and nullable reductions | [Aggregate validator][aggregate] and [formatter][output]. |
 | SCAN CHUNKS `{chunks,more,epoch,position,retained_deletion_floor}`, plus `after` with WHERE/BLOCKS<br>rows `[cx,cy(,cz),version]` or with data appended (CKCF or null tombstone) | [Scan validator][scan] and [data renderer][scan-data]. `position` and filtered cursors are nullable. |
 | SET/DELETE BLOCK RETURNING `{applied,version,rows}` with `[x,y(,z),values...]`<br>empty rows on refusal, nullable version on never-written/transaction-private state<br>null rows when an ID answers an earlier commit | [RETURNING renderer][returning]. CLI JSON puts selected columns in each row's `values` object beside the coordinates. |
@@ -181,7 +183,7 @@ OK
 [hello-reader]: ../internal/chunkclient/client.go#L301
 [hello-extensions]: ../internal/chunkclient/hello_options.go#L95
 [group]: ../internal/chunkclient/replication_group.go
-[admin]: ../internal/chunkclient/statement_reply.go#L68
+[admin]: ../internal/chunkclient/statement_reply.go#L72
 [form]: ../internal/chunkclient/chunk_section_values.go#L56
 [page]: ../internal/read/area_page.go#L237
 [schema-reader]: ../internal/chunkclient/schema.go#L220
@@ -198,7 +200,7 @@ OK
 [catalog-resume]: ../internal/watch/catalog.go#L46
 [rebalance]: ../internal/watch/member.go#L85
 [inventory]: ../internal/watch/catalog.go#L15
-[catalog-record]: ../internal/chunkclient/statement_reply.go#L363
+[catalog-record]: ../internal/chunkclient/statement_reply.go#L367
 [schema-json]: ../internal/output/schema.go#L137
 [replication]: ../internal/watch/replication.go#L14
 [replication-schema]: ../internal/watch/replication.go#L248
@@ -212,4 +214,6 @@ OK
 [request-id]: ../internal/statement/requests.go
 [repeat]: ../internal/connect/repeat.go
 [index-reader]: ../internal/chunkclient/indexes.go#L15
+[read-plan]: ../internal/chunkclient/read_plan.go
+[read-plan-output]: ../internal/output/read_plan.go
 [index-output]: ../internal/output/schema.go#L85
