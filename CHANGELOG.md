@@ -94,7 +94,7 @@ Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what
 - A watch reconnect never sends `TAKEOVER`: only the first attach takes the slot over when `--takeover` is given, and `SLOT_BUSY` on a reconnect ends the watch with that error. Part of #45.
 - Reply lines are capped at 1 MiB, as in the Go library. Part of #45.
 - User names are checked as `[a-z_][a-z0-9_]*` before login, so a name with `$`, `'` or `"` fails before connecting instead of changing HELLO. Part of #45.
-- A URI that does not parse no longer repeats its password on stderr or in `--json` output; the error shows the URI with the password replaced by `xxxxx`. Part of #45.
+- Errors about a connection URI or `--endpoint` repeat no part of it, on stderr and in `--json` output. An unescaped `/`, `?` or `#` in the password is refused, and the error says how to write it. A failed connection still names the host and port. Part of #45.
 - A login refuses a server-first message whose iteration count is outside 4096 to 1000000, the range a chunkdb server issues. Part of #45.
 - `watch --area` accepts six inclusive bounds for three-axis tables, `cx0,cy0,cz0,cx1,cy1,cz1`, and refuses any other count
 - `watch --columns` decodes rows in the requested column order from the first change; within a table epoch the projection follows column IDs across renames, and a reconnect requests the projected columns by their current names.

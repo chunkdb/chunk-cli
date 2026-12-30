@@ -210,7 +210,7 @@ func TestCLIConnection(t *testing.T) {
 	}
 	expect("no user", s.uriFor("", ""), 1, "", "error: connecting failed: AUTH_REQUIRED reason=auth_required ", "PING")
 	expect("no user", s.uriFor("", ""), 1, "", "(log in with --user or chunk://user:password@host/)", "PING")
-	expect("no password", s.uriFor(adminUser, ""), 1, "", "error: no password for user admin", "PING")
+	expect("no password", s.uriFor(adminUser, ""), 1, "", "error: no password for the user", "PING")
 	t.Setenv("CHUNKDB_PASSWORD", adminPassword)
 	expect("CHUNKDB_PASSWORD", s.uriFor(adminUser, ""), 0, "PONG\n", "", "PING")
 	t.Setenv("CHUNKDB_PASSWORD", "")

@@ -32,9 +32,10 @@ func Login(opts Options, URI chunkuri.Parsed, term output.Console) (chunkclient.
 		return chunkclient.Login{}, nil
 	}
 	// HELLO carries the name unquoted, so a name outside the grammar would
-	// change the statement.
+	// change the statement. Errors do not show the name: in a mistyped URI it
+	// can hold a part of the password.
 	if !cql.ValidIdentifier(user) {
-		return chunkclient.Login{}, fmt.Errorf("invalid user name %q: names are [a-z_][a-z0-9_]*", user)
+		return chunkclient.Login{}, errors.New("invalid user name: names are [a-z_][a-z0-9_]*")
 	}
 	login := chunkclient.Login{User: user}
 	switch {
@@ -50,9 +51,13 @@ func Login(opts Options, URI chunkuri.Parsed, term output.Console) (chunkclient.
 		login.Password = os.Getenv(passwordEnv)
 	default:
 		if _, ok := term.Terminal(); !ok {
-			return chunkclient.Login{}, fmt.Errorf("no password for user %s: give --password-file, %s or chunk://user:password@host/", user, passwordEnv)
+			return chunkclient.Login{}, fmt.Errorf("no password for the user: give --password-file, %s or chunk://user:password@host/", passwordEnv)
 		}
-		password, err := term.AskPassword("Password for " + user + ": ")
+		prompt := "Password for the URI user: "
+		if opts.User != "" {
+			prompt = "Password for " + user + ": "
+		}
+		password, err := term.AskPassword(prompt)
 		if err != nil {
 			return chunkclient.Login{}, err
 		}
