@@ -76,6 +76,9 @@ type ReplicationInfo struct {
 // Request is one statement and its parameter frames ($1 … $n). A nil
 // parameter is sent as NULL.
 type Request struct {
+	// After is an AFTER clause to send before the statement, with a space at
+	// its end, or empty.
+	After       string
 	Statement   string
 	Parameters  [][]byte
 	ReplyLimits *ReplyLimits
@@ -98,6 +101,7 @@ type Client struct {
 	info    *ServerInfo
 
 	helloReply *Value
+	position   ReadPosition
 	// broken is the transport or framing error that left the connection
 	// unusable.
 	broken error
@@ -437,14 +441,14 @@ func (c *Client) checkRequest(request Request) error {
 		return errors.New("GET AREA: negotiated reply limits must be positive")
 	}
 	statement := request.Statement
-	if strings.ContainsAny(statement, "\r\n") {
+	if strings.ContainsAny(request.After+statement, "\r\n") {
 		return errors.New("a statement must be a single line (it contains CR or LF)")
 	}
 	if strings.TrimSpace(statement) == "" {
 		return errors.New("empty statement")
 	}
-	if c.info != nil && uint64(len(statement)+2) > c.info.MaxLineBytes {
-		return fmt.Errorf("the statement is %d bytes, the server takes lines of at most %d bytes", len(statement)+2, c.info.MaxLineBytes)
+	if line := len(request.After) + len(statement) + 2; c.info != nil && uint64(line) > c.info.MaxLineBytes {
+		return fmt.Errorf("the statement is %d bytes, the server takes lines of at most %d bytes", line, c.info.MaxLineBytes)
 	}
 	want := ParameterCount(statement)
 	if want != len(request.Parameters) {
@@ -538,7 +542,10 @@ func (c *Client) exchange(requests []Request) ([]Reply, bool, error) {
 	}
 	replies := make([]Reply, 0, len(requests))
 	for len(replies) < len(requests) {
-		value, err := readReplyLimited(c.reader, requests[len(replies)].ReplyLimits)
+		position, value, err := readMessage(c.reader, requests[len(replies)].ReplyLimits)
+		if position.Text != "" && (c.position.Text == "" || position.Index > c.position.Index) {
+			c.position = position
+		}
 		if err == nil && value.Kind == KindPush {
 			if !UnknownPush(value) {
 				return nil, true, errors.New("unexpected known push outside WATCH")
@@ -581,7 +588,7 @@ func (c *Client) exchange(requests []Request) ([]Reply, bool, error) {
 }
 
 func writeRequest(w *bufio.Writer, request Request) error {
-	if _, err := w.WriteString(request.Statement + "\r\n"); err != nil {
+	if _, err := w.WriteString(request.After + request.Statement + "\r\n"); err != nil {
 		return fmt.Errorf("send statement: %w", err)
 	}
 	for _, frame := range request.Parameters {

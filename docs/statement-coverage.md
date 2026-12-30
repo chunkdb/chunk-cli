@@ -4,7 +4,7 @@ This audit covers chunkdb `fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228` from `origi
 
 **Statement** means `chunk-cli [options] "<CQL>"` or a line in `chunk-cli shell`. [The statement executor][exec] sends the original CQL. Use the stream and transaction commands where the server keeps state on a connection. Coordinates below take two or three axes as required by the table. Options through the generic command retain server syntax and ordering rules.
 
-The baseline predates EXPLAIN, area writes, COPY, MOVE, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT and synchronous groups. Their rows describe servers that report the named HELLO feature.
+The baseline predates EXPLAIN, area writes, COPY, MOVE, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT, synchronous groups and AFTER. Their rows describe servers that report the named HELLO feature.
 
 Use a single endpoint for all `IF VERSION` guards and connection IDs. See [address selection](CONNECTION.md#several-addresses-for-one-table).
 
@@ -39,6 +39,7 @@ Use a single endpoint for all `IF VERSION` guards and connection IDs. See [addre
 | `COPY` over the same selections `FROM source INTO target AT point`<br>`MOVE` over the same selections `IN table AT point`<br>`CLEAR ABSENT`, `WHERE`, `RETURNING [OLD/NEW]`, `TAG $n` | Statement on a server with `area_copy` → [counts and versions][area-write] and [typed rows][returning] of the target table |
 | `SET CHUNKS IN table (cx cy [cz] $n [IF VERSION v / IF ABSENT]), ... [TAG $n]` | Statement on a server with `area_writes`, with one `--in n=file` for each form → [checked chunk imports][import] and [counts and versions][area-write] |
 | `ID $n` as the last clause of SET BLOCK, DELETE BLOCK, SET CHUNK and BEGIN<br>`SHOW COMMIT $1` | `--id id`, or the clause with `--in`, on a server with `request_ids` → [ID clause][request-id]. [`--retry-id`][repeat] repeats after an unknown outcome. |
+| `AFTER POSITION 'position' [WITHIN ms] statement`<br>`AFTER LATEST [WITHIN ms] statement` | `--after-position position` or `--after-latest`, with `--within duration`, before a read or BEGIN, or the clause in the statement, on a server with `read_positions` → [AFTER clause][after]. [`--read-own-writes`](CONNECTION.md#read-after-a-write) keeps the position of a shell. |
 | `BEGIN`, `BEGIN READ ONLY`, `BEGIN [TAG $n] [ID $n]`<br>`COMMIT`<br>`ROLLBACK` | [Shell on one connection][txn]. `--in file BEGIN TAG $1` or `--id id BEGIN` in the shell. [`transaction file`][txn-file] runs a unit with ordinary or READ ONLY BEGIN, or with `--id`. |
 | `CREATE SLOT [IF NOT EXISTS] 'name' ON table [IF EPOCH 'epoch']`<br>`OWNER`, `PARTITIONS`, `AREA bounds [, AREA bounds ...]`, `COLUMNS` (bare/parenthesized), `CHANNEL 'name' [, ...]`, `NO BEFORE`, `CHUNKS` | Statement → [executor][exec]. See [Feed](FEED.md) |
 | `DROP SLOT [IF EXISTS] 'name' ON table [IF EPOCH 'epoch']`<br>`SHOW SLOTS [ON table] [PREFIX 'name']` | Statement → [slot listing][slots] |
@@ -57,7 +58,7 @@ Use a single endpoint for all `IF VERSION` guards and connection IDs. See [addre
 | `PING`<br>`SHOW METRICS`<br>`SHOW CONNECTIONS`<br>`CANCEL id`<br>`KILL CONNECTION id` | Statement → [reply dispatch][dispatch]. IDs are positional unsigned connection IDs. |
 | `FLUSH WAL`<br>`RELOAD TLS`<br>`BACKUP TO 'path' [SKIP DAMAGED]`<br>`RESTORE TABLE table FROM 'backup' [AS name] [ALLOW SPLIT]` | Raw Exec only: operator actions use quoted CQL at one endpoint. See [Backup](BACKUP.md) and [Connection](CONNECTION.md) → [reply dispatch][dispatch] |
 | `BACKUP STREAM` | [`backup --stream file`][backup] or `--out file BACKUP STREAM` as a statement |
-| `HELLO 3 [USER name $1] [WITH option = value, ...]`<br>`AUTH $1` | [Connection setup][login] carries SCRAM, TLS channel binding and `--hello-option` for `client_name`, `statement_timeout_ms`, `block_value_lookup`, `default_tag` and future options. `--default-tag-file` sends binary tags. `hello` displays the [accepted greeting][hello-output]. |
+| `HELLO 3 [USER name $1] [WITH option = value, ...]`<br>`AUTH $1` | [Connection setup][login] carries SCRAM, TLS channel binding and `--hello-option` for `client_name`, `statement_timeout_ms`, `block_value_lookup`, `positions`, `default_tag` and future options. `--default-tag-file` sends binary tags. `hello` displays the [accepted greeting][hello-output]. |
 
 ## Replies
 
@@ -67,6 +68,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 
 | Server reply shape | CLI decoder or renderer |
 | --- | --- |
+| Attribute `\|n` before a reply with `position` and `position_index`, sent with the HELLO option `positions` | [Attribute reader][attribute]. `--position` prints it with the reply. Other names are ignored. |
 | `+SCRAM server-first`<br>successful HELLO/AUTH map with `protocol`, `server_version`, `max_line_bytes`, `max_parameters`, `max_area_chunks`, `max_response_bytes`, `max_scan_limit`, nullable `server_signature`, `connection_id`, `features`, `options`, `not_applied`, `idle_timeout_ms`, `limits`, `replication` | [Login][login] consumes the challenge and verifies the server signature. [HELLO reader][hello-reader] and [extensions][hello-extensions] check negotiated metadata. [`hello`][hello-output] prints the accepted map. |
 | HELLO nested maps include applied `options`, `not_applied` names with `{reason}`, `replication {role,read_only,group?}`, and `limits {max_area_chunks,max_area_response_bytes,txn_max_written_chunks,txn_max_read_chunks,max_watches,max_returning_rows,max_expression_nodes,max_message_bytes,request_id_window_ms,request_id_max_bytes}` | [HELLO extensions][hello-extensions] and [output][hello-output]. |
 | HELLO group state, fences, `group_id`, `member_id`, `identity`, `genesis` and `configuration_index` after bootstrap and, after election admission, `term`, `role`, `leader_id` and `leader_endpoint`. SHOW REPLICATION GROUP also includes `voters`, optional `incoming_voters` and `learners`, the optional unsigned 64-bit pairs `commit_term`, `commit_index` and `last_term`, `last_index`, `applied_index`, `voted_for`, `mode`, `durable_index`, `applied_durable_index`, `progress` and `failures_tolerated`. Member entries have `member_id`, `identity`, `endpoint` and optional `replaces`. `progress` entries have `member_id`, `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot`. | [Group decoder][group] and [formatter][output]. |
@@ -121,7 +123,7 @@ Errors use `-ERR CODE key=value ... message` with percent-escaped values. The [w
 | RESYNC_REQUIRED | `floor`, `epoch` and, when known, `current` for lost scan history. |
 | BUSY, DISK_FULL | `table` when scoped, `available` or `used` and `limit` for configured disk admission. Exit 4. |
 | OUTCOME_UNKNOWN | `stage`, sometimes `table`. Exit 5. |
-| CANCELLED, TIMEOUT | `applied=false` when refused by statement control before its decision. A slot ACK timeout uses `reason=ack_timeout`. |
+| CANCELLED, TIMEOUT | `applied=false` when refused by statement control before its decision. A slot ACK timeout uses `reason=ack_timeout`. `position_timeout` adds `applied_index`. |
 | SLOT_BUSY, SLOT_LOST, KILLED | Slot loss on an open watch can add `slot_reason`. Terminal slot failures can also carry `stage` under OUTCOME_UNKNOWN. |
 | SYNTAX, UNKNOWN_COMMAND, NO_TABLE, TABLE_EXISTS, MIGRATION_MISMATCH, INTERNAL | `reason` and diagnostic text. Terminal watch failures can add slot detail. |
 | Future codes and keys | Printed by the same reader and formatter. Unrecognized codes use exit 1. |
@@ -153,7 +155,7 @@ OK
 [apply-unavailable]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/engine_cql.cpp#L2250
 [server-error]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/src/protocol.cpp#L48
 [terminal]: https://github.com/chunkdb/chunkdb/blob/fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228/docs/protocol/connection-closing-replies.md
-[exec]: ../internal/statement/execute.go#L20
+[exec]: ../internal/statement/execute.go#L21
 [block]: ../internal/read/chunk.go#L16
 [metadata]: ../internal/read/read_metadata.go#L15
 [points]: ../internal/read/block_points.go#L45
@@ -168,21 +170,23 @@ OK
 [dispatch]: ../internal/statement/reply.go#L13
 [schema]: ../internal/output/schema.go#L15
 [migrations]: ../internal/statement/migrations.go#L186
-[txn]: ../internal/statement/transaction.go#L58
-[txn-file]: ../internal/statement/transaction_file.go#L63
+[txn]: ../internal/statement/transaction.go#L59
+[txn-file]: ../internal/statement/transaction_file.go#L67
 [slots]: ../internal/chunkclient/features.go#L196
 [watch]: ../internal/watch/options.go#L114
 [watch-area]: ../internal/watch/area_input.go#L44
 [consume]: ../internal/watch/watch.go#L344
 [password]: ../internal/connect/password.go#L88
 [backup]: ../internal/backup/stream.go#L13
-[login]: ../internal/chunkclient/client.go#L213
-[hello-output]: ../internal/connect/connection.go#L422
+[login]: ../internal/chunkclient/client.go#L217
+[hello-output]: ../internal/connect/connection.go#L430
 [resp]: ../internal/chunkclient/resp.go#L169
-[output]: ../internal/output/value.go#L120
-[hello-reader]: ../internal/chunkclient/client.go#L301
+[output]: ../internal/output/value.go#L140
+[hello-reader]: ../internal/chunkclient/client.go#L305
 [hello-extensions]: ../internal/chunkclient/hello_options.go#L95
 [group]: ../internal/chunkclient/replication_group.go
+[after]: ../internal/connect/read_position.go
+[attribute]: ../internal/chunkclient/read_position.go
 [admin]: ../internal/chunkclient/statement_reply.go#L72
 [form]: ../internal/chunkclient/chunk_section_values.go#L56
 [page]: ../internal/read/area_page.go#L276
@@ -204,7 +208,7 @@ OK
 [schema-json]: ../internal/output/schema.go#L137
 [replication]: ../internal/watch/replication.go#L14
 [replication-schema]: ../internal/watch/replication.go#L248
-[error-reader]: ../internal/chunkclient/resp.go#L378
+[error-reader]: ../internal/chunkclient/resp.go#L382
 [error-output]: ../internal/output/errors.go#L12
 [error-classes]: ../internal/chunkclient/errors.go#L74
 [terminal-reader]: ../internal/chunkclient/errors.go#L111

@@ -16,6 +16,13 @@ type Session struct {
 	Target   Target
 	Location PrimaryLocation
 	Login    chunkclient.Login
+	// ReadOwnWrites makes every read see the writes that this session has
+	// confirmed, also after a reconnect to another member.
+	ReadOwnWrites bool
+
+	position      chunkclient.ReadPosition
+	positionGroup string
+	lost          bool // A write has an unknown outcome and no position.
 }
 
 func (s *Session) CancelOnInterrupt(stderr io.Writer) func() {

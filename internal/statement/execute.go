@@ -1,6 +1,7 @@
 package statement
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,17 @@ func Execute(client *chunkclient.Client, txn *Transaction, statement string, opt
 }
 
 func ExecuteSession(session *connect.Session, txn *Transaction, statement string, opts Options, stdout io.Writer, term output.Console) (err error) {
+	if opts.Position {
+		if info := session.Info(); info == nil || !info.Options["positions"].Bool {
+			return errors.New("this connection reports no positions; start the shell with --position or --read-own-writes")
+		}
+		opts.Position = false
+		var reply bytes.Buffer
+		if err := ExecuteSession(session, txn, statement, opts, &reply, term); err != nil {
+			return err
+		}
+		return output.PrintPosition(stdout, reply.Bytes(), session.Position(), opts.JSON)
+	}
 	client := session.Client
 	tokens := strings.Fields(statement)
 	if len(tokens) > 0 && strings.EqualFold(tokens[0], "WATCH") {
@@ -31,6 +43,15 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 		return err
 	}
 	inTxn := txn != nil && txn.open
+	var after string
+	if inTxn {
+		if opts.After.Asked() {
+			return errors.New("a transaction reads its own snapshot; put AFTER before BEGIN")
+		}
+	} else if after, err = session.Clause(statement, opts.After); err != nil {
+		return err
+	}
+	defer func() { session.Observe(statement, after, inTxn, err) }()
 	if txn != nil {
 		defer func() {
 			// COPY and MOVE can also conflict outside a transaction.
@@ -39,7 +60,7 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 			}
 		}()
 		if control := ControlOf(statement); control != NoControl {
-			return txn.control(client, control, statement, opts, stdout)
+			return txn.control(client, control, after, statement, opts, stdout)
 		}
 	}
 	// A request that can move to another connection follows it with CANCEL.
@@ -121,6 +142,9 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	var reply chunkclient.Value
 	var replies []chunkclient.Reply
 	send := func(client *chunkclient.Client) error {
+		if err := requireAfter(client.Info(), after); err != nil {
+			return err
+		}
 		if err := requireFeatures(client.Info(), statement, parameters); err != nil {
 			return err
 		}
@@ -132,12 +156,13 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 			defer session.CancelOnInterrupt(term.Out)()
 		}
 		if !withSchema {
-			reply, err = limitedStatement(client, statement, readLimits, parameters)
+			reply, err = limitedStatement(client, after, statement, readLimits, parameters)
 			return err
 		}
+		// The schema must be as new as the rows that it describes.
 		replies, err = client.Pipeline([]chunkclient.Request{
-			{Statement: "DESCRIBE " + info.Table},
-			{Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
+			{After: after, Statement: "DESCRIBE " + info.Table},
+			{After: after, Statement: statement, Parameters: parameters, ReplyLimits: readLimits},
 		})
 		if err != nil {
 			return err
@@ -218,11 +243,8 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 	return read.Print(stdout, schema, info, replies[1], read.Options{JSON: opts.JSON, Blocks: opts.Blocks})
 }
 
-func limitedStatement(client *chunkclient.Client, statement string, limits *chunkclient.ReplyLimits, parameters [][]byte) (chunkclient.Value, error) {
-	if limits == nil {
-		return client.Do(statement, parameters...)
-	}
-	replies, err := client.Pipeline([]chunkclient.Request{{Statement: statement, Parameters: parameters, ReplyLimits: limits}})
+func limitedStatement(client *chunkclient.Client, after, statement string, limits *chunkclient.ReplyLimits, parameters [][]byte) (chunkclient.Value, error) {
+	replies, err := client.Pipeline([]chunkclient.Request{{After: after, Statement: statement, Parameters: parameters, ReplyLimits: limits}})
 	if err != nil {
 		return chunkclient.Value{}, err
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/chunkdb/chunk-cli/v2/internal/chunkclient"
 	"github.com/chunkdb/chunk-cli/v2/internal/connect"
+	"github.com/chunkdb/chunk-cli/v2/internal/cql"
 	"github.com/chunkdb/chunk-cli/v2/internal/output"
 	"github.com/chunkdb/chunk-cli/v2/internal/write"
 )
@@ -50,6 +51,9 @@ func parseTransactionFile(source []byte) (string, []string, error) {
 		return "", nil, errors.New("transaction file has no statements")
 	}
 	for _, statement := range statements {
+		if verb, _ := cql.Word(statement); strings.EqualFold(verb, "AFTER") {
+			return "", nil, errors.New("a transaction file takes no AFTER; use --after-position or --after-latest, which apply to its BEGIN")
+		}
 		if ControlOf(statement) != NoControl {
 			return "", nil, errors.New("transaction file may contain only one outer BEGIN or BEGIN READ ONLY and COMMIT pair")
 		}
@@ -101,7 +105,11 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 			return fmt.Errorf("--id: %w", err)
 		}
 	}
-	unit := transactionUnit{begin, statements, opts, term}
+	after, err := opts.After.Clause("BEGIN", conn.Timeout)
+	if err != nil {
+		return err
+	}
+	unit := transactionUnit{begin, after, statements, opts, term}
 	target, err := connect.NewTarget(conn, statements...)
 	if err != nil {
 		return err
@@ -189,6 +197,7 @@ func RunTransactionFile(ctx context.Context, conn connect.Options, opts Options,
 // transactionUnit is a transaction file ready to run on any connection.
 type transactionUnit struct {
 	begin      string
+	after      string // the AFTER clause of BEGIN
 	statements []string
 	opts       Options
 	term       output.Console
@@ -210,7 +219,7 @@ func (u transactionUnit) run(client *chunkclient.Client, committed bool, out *tr
 	opts := Options{JSON: u.opts.JSON}
 	begin := opts
 	begin.ID = u.opts.ID
-	if err := txn.control(client, Begin, u.begin, begin, &out.replies); err != nil {
+	if err := txn.control(client, Begin, u.after, u.begin, begin, &out.replies); err != nil {
 		return err
 	}
 	for _, statement := range u.statements {
@@ -220,7 +229,14 @@ func (u transactionUnit) run(client *chunkclient.Client, committed bool, out *tr
 			return err
 		}
 	}
-	return txn.control(client, Commit, "COMMIT", opts, &out.commit)
+	if !u.opts.Position {
+		return txn.control(client, Commit, "", "COMMIT", opts, &out.commit)
+	}
+	var reply bytes.Buffer
+	if err := txn.control(client, Commit, "", "COMMIT", opts, &reply); err != nil {
+		return err
+	}
+	return output.PrintPosition(&out.commit, reply.Bytes(), client.Position(), opts.JSON)
 }
 
 // repeat settles a transaction with an ID whose outcome is unknown. SHOW

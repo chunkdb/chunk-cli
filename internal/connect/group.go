@@ -166,6 +166,9 @@ func (t Target) openGroup(ctx context.Context, login chunkclient.Login, observed
 	if selected == nil || location.Term < t.group.term {
 		return nil, PrimaryLocation{}, &DiscoveryError{fmt.Sprintf("no serving replication leader in term %d (%s)", t.group.term, strings.Join(failures, "; "))}
 	}
+	if err := checkPositions(t.opts, selected.Info()); err != nil {
+		return nil, PrimaryLocation{}, err
+	}
 	client := selected
 	selected = nil
 	return client, location, nil

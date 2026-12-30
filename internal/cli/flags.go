@@ -20,8 +20,9 @@ import (
 
 type globalOptions struct {
 	connect.Options
-	Statement statement.Options
-	NoRetry   bool
+	Statement     statement.Options
+	NoRetry       bool
+	ReadOwnWrites bool
 }
 
 func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string, error) {
@@ -103,12 +104,12 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 			}
 			v = chunkclient.Value{Kind: chunkclient.KindBigNumber, Text: strconv.FormatUint(n, 10)}
 		}
-		if key == "block_value_lookup" {
+		if key == "block_value_lookup" || key == "positions" {
 			switch value {
 			case "true", "false":
 				v = chunkclient.Value{Kind: chunkclient.KindBool, Bool: value == "true"}
 			default:
-				return errors.New("block_value_lookup needs true or false")
+				return fmt.Errorf("%s needs true or false", key)
 			}
 		}
 		return setHelloOption(key, v)
@@ -129,6 +130,11 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 		opts.Statement.RetryID = limit
 		return err
 	})
+	fs.Func("after-position", "run the read once the server has reached this position", opts.Statement.After.SetPosition)
+	fs.BoolVar(&opts.Statement.After.Latest, "after-latest", false, "run the read on the leader after every acknowledged write")
+	fs.Func("within", "the longest wait for the position or the quorum (default 1s)", opts.Statement.After.SetWithin)
+	fs.BoolVar(&opts.Statement.Position, "position", false, "print the position of the reply")
+	fs.BoolVar(&opts.ReadOwnWrites, "read-own-writes", false, "make each read of the shell see its earlier writes")
 	fs.StringVar(&opts.Statement.Out, "out", "", "write the reply's bytes to the file")
 	fs.StringVar(&opts.Statement.NewPasswordFile, "new-password-file", "", "the password of CREATE USER / ALTER USER ... PASSWORD")
 
@@ -139,6 +145,16 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 			err = errors.New("unknown option with a connection URI; use --uri <URI>")
 		}
 		return opts, nil, err
+	}
+	if err := opts.Statement.CheckAfter(); err != nil {
+		return opts, nil, err
+	}
+	if opts.Statement.Position || opts.ReadOwnWrites {
+		if value, found := opts.SessionOptions["positions"]; found && !value.Bool {
+			return opts, nil, errors.New("--position and --read-own-writes need the HELLO option positions")
+		} else if !found {
+			_ = setHelloOption("positions", chunkclient.Value{Kind: chunkclient.KindBool, Bool: true})
+		}
 	}
 	return opts, fs.Args(), nil
 }

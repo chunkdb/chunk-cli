@@ -96,7 +96,7 @@ In `voters`, `incoming_voters` and `learners`, `role` is the member's own report
 `--managed` routes statements and watches to a member that reports itself as the leader with both fences clear in the highest observed term. No routing table or MONITOR grant is needed for leader discovery.
 The CLI checks the group ID and genesis across logins. The members can change under an open shell or watch. A seed that the group has removed reports the role `removed`, and the CLI does not take its term as the term of the group. Take such an address out of your seeds. A verified TLS seed may supply a leader address outside the seed list. The CLI checks that address with a fresh TLS login and verifies the member ID. With `--tls-insecure` only the supplied seeds are used.
 If no serving leader is available, discovery retries up to five times, waiting 25, 50, 100, 200 and 400 milliseconds. With [`--retry-id`](TRANSACTIONS.md#request-ids), the search before a request with an ID is sent goes on for up to that time. Ctrl-C interrupts these waits.
-An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`.
+An open shell stays on its member after an election, so its reads can lag behind the new leader until a refused write or a lost connection moves it. To read from a chosen member, connect to its address without `--managed`. To see your own writes there, use [`--after-position`](#read-after-a-write).
 `IF VERSION` works with `--managed` because members of a group share table epochs and versions.
 
 On servers that accept membership changes, an administrator can add a provisioned learner with `chunk-cli --uri "$GROUP_URI" --managed "ALTER REPLICATION GROUP ADD MEMBER 'd'"`. A committed change prints `OK`.
@@ -127,6 +127,40 @@ Run `chunk-cli --json "SHOW REPLICATION GROUP"` at one address with MONITOR or A
 - `bootstrapped` includes the fences, `group_id`, `member_id`, `identity`, `genesis`, `configuration_index` and the voters. `identity` belongs to one data directory, so a member with a new disk has a new one. `configuration_index` rises with each committed change of the members. The committed term and index appear together when they are known. Members with learners or election state also list `learners` and `incoming_voters`. Large integers print as exact decimal strings in JSON.
 - Each member entry has `member_id`, `identity` and `endpoint`. A member that takes the vote of another one also has `replaces` with the identity of that voter.
 - `mode` is `synchronous` when the leader also takes writes to tables, and `membership` otherwise. A synchronous member adds `durable_index`, `applied_durable_index` and, on the leader, `progress` and `failures_tolerated`. `progress` has the `identity`, `connected`, `matched_index`, `applied_index` and `needs_snapshot` of each other member. `failures_tolerated` is the number of voters that can fail now before writes stop.
+
+## Read after a write
+
+A read on a follower can be older than a write that the leader has just confirmed. Print the position of the write and require it for the read. The server must report `read_positions`, and only a replication group with synchronous writes has positions.
+
+```sh
+chunk-cli --uri "$GROUP_URI" --managed --json --position "SET BLOCK 0 0 IN world id = 7"
+```
+
+```text
+{"position":"1:a0123456789abcdef0123456789abcde:3:17","position_index":17,"reply":42}
+```
+
+```sh
+chunk-cli --uri "$FOLLOWER_URI" --after-position "1:a0123456789abcdef0123456789abcde:3:17" "GET BLOCK 0 0 FROM world"
+chunk-cli --uri "$GROUP_URI" --managed --after-latest "GET BLOCK 0 0 FROM world"
+chunk-cli --uri "$GROUP_URI" --managed --read-own-writes shell
+```
+
+`--position` prints the position after the reply. With `--json` it wraps the reply in one object. The position is null when the server reports none, as a standalone server does. In the shell it works on a line of its own if you started the shell with `--position` or `--read-own-writes`. Keep the text as it is. Among positions of one group, the highest `position_index` is the latest.
+
+`--after-position` runs a read on any member once it has everything up to the position. `--after-latest` runs it on the leader after every write acknowledged so far. `--within` bounds the wait. It is one second by default and must be shorter than half of `--timeout`. Both also apply to the `BEGIN` of a transaction file, or of the shell on its own line. An `AFTER` clause that you write in the statement works the same way. Give it a `WITHIN` below `--timeout`.
+
+`--read-own-writes` lets the shell carry the highest position by itself. Every later read and `BEGIN` requires it, also after the shell has moved to another leader. `PING`, `SHOW STATUS`, `SHOW METRICS` and `SHOW REPLICATION GROUP` do not wait.
+
+| Case | What the CLI does |
+|---|---|
+| `TIMEOUT reason=position_timeout` or `BUSY reason=read_wait_budget` | It reports the error. The read did not run. Ask another member or wait longer. A change of a whole table, such as `ALTER TABLE`, holds up the reads of all tables on that member. |
+| `--after-latest` on a member that does not lead | With `--managed` it finds the leader and sends the read once more. Otherwise it reports the leader that the server named. |
+| Lost reply or `OUTCOME_UNKNOWN` of a write in the shell | The position of that write is unknown. With `--read-own-writes` the next read asks for the latest state. It shows the write if it was applied by then. A pending write can still appear later. |
+| `INVALID_ARGUMENT reason=position_group` | The position belongs to another group than this server, for example after a restore, or the server is standalone. Start a new shell to go on with the restored group. |
+| A write, `COMMIT` or a statement in a transaction | It takes no position. The leader that runs a write has every earlier one, and a transaction reads its snapshot. |
+| Watches, slots, migrations and `backup --stream` | They take none of these options. A watch delivers every later change in order. |
+| A server without `read_positions` | The CLI refuses the options before it sends the statement. |
 
 ## Several addresses for one table
 

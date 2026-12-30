@@ -62,6 +62,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if err := checkPositionOptions(opts, rest[0]); err != nil {
+		return fail(err)
+	}
+
 	shell := false
 	if len(rest) == 1 {
 		switch strings.ToLower(rest[0]) {
@@ -124,10 +128,14 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	query := strings.Join(rest, " ")
+	query, err := opts.Statement.After.Cut(strings.Join(rest, " "))
+	if err != nil {
+		return fail(err)
+	}
 	group := strings.EqualFold(query, "group") || opts.Managed && strings.EqualFold(strings.Join(strings.Fields(query), " "), "SHOW REPLICATION GROUP")
 	if group {
-		if opts.Statement.HasIn() || opts.Statement.Out != "" || opts.Statement.Blocks || opts.Statement.NewPasswordFile != "" {
+		if opts.Statement.HasIn() || opts.Statement.Out != "" || opts.Statement.Blocks || opts.Statement.NewPasswordFile != "" ||
+			opts.Statement.After.Asked() || opts.Statement.Position {
 			return fail(errors.New("group takes connection options and --json"))
 		}
 		opts.Managed = true
@@ -172,7 +180,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	session := &connect.Session{Client: client, Target: target, Login: login, Location: endpoint}
+	session := &connect.Session{Client: client, Target: target, Login: login, Location: endpoint, ReadOwnWrites: opts.ReadOwnWrites}
 	defer func() {
 		_ = session.Close()
 	}()
@@ -200,4 +208,28 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exit
 	}
 	return 0
+}
+
+// checkPositionOptions refuses the position options with a command that has no
+// use for them.
+func checkPositionOptions(opts globalOptions, command string) error {
+	command = strings.ToLower(command)
+	after := opts.Statement.After
+	if opts.ReadOwnWrites && command != "shell" {
+		return errors.New("--read-own-writes applies to the shell; give one command --after-position or --after-latest")
+	}
+	if after.Within != nil && !after.Asked() && !opts.ReadOwnWrites {
+		return errors.New("--within needs --after-position, --after-latest or --read-own-writes")
+	}
+	switch command {
+	case "shell":
+		if after.Asked() {
+			return errors.New("in the shell, put --after-position or --after-latest before the statement, or start it with --read-own-writes")
+		}
+	case "watch", "migrate", "migrations", "hello", "group", "backup", "version", "help":
+		if after.Asked() || opts.Statement.Position {
+			return fmt.Errorf("%s takes no --after-position, --after-latest or --position", command)
+		}
+	}
+	return nil
 }
