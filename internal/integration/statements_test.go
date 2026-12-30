@@ -68,6 +68,19 @@ func TestCLIConditionsAndWhere(t *testing.T) {
 		t.Fatalf("scan projection: %q", got)
 	}
 	s.ok(t, "DELETE BLOCK 6 0 FROM wallet IF kind = 4")
+
+	if strings.Contains(s.ok(t, "--json", "hello"), `"area_copy"`) {
+		s.ok(t, "CREATE TABLE safe (kind u8, owner u8 DEFAULT 3, coins u16) CHUNK 4 x 4")
+		got = s.ok(t, "--json", "--in", two, "COPY BLOCKS 0 0 TO 1 0 FROM wallet INTO safe AT -5 6 CLEAR ABSENT WHERE coins > $1 RETURNING owner, coins")
+		if !strings.Contains(got, `"chunks":1,"blocks":1,"versions":[[-2,1,`) || !strings.Contains(got, `"rows":[{"x":-5,"y":6,"values":{"owner":3,"coins":7}}]`) {
+			t.Fatalf("COPY: %q", got)
+		}
+		s.fails(t, "reason=incompatible_columns", "COPY AREA 0 0 TO 0 0 FROM safe INTO wallet AT 0 0")
+		if got = s.ok(t, "MOVE BLOCKS -5 6 TO -5 6 IN safe AT 0 0"); !strings.HasPrefix(got, "chunks = 2\nblocks = 2\nversions:\n") {
+			t.Fatalf("MOVE: %q", got)
+		}
+		s.ok(t, "GET BLOCK 0 0 FROM safe COLUMNS coins")
+	}
 }
 
 func TestCLITablesAndAlter(t *testing.T) {

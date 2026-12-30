@@ -46,7 +46,7 @@ chunk-cli help
 | `--in <file>` or `--in <n>=<file>` | Supply binary parameter `$1`, or `$n`; repeat for several, numbered from `$1` without a gap, up to `$65535`; a file name that starts with digits and `=` needs `./` in front |
 | `--in-null <n>` | Supply NULL as parameter `$n`; can be mixed with numbered files |
 | `--id <id>` | Request ID of SET BLOCK, DELETE BLOCK, SET CHUNK, a transaction or SHOW COMMIT, 1 to 64 bytes. The CLI adds the `ID $n` clause. See [Request IDs](TRANSACTIONS.md#request-ids). |
-| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. Off by default. |
+| `--retry-id <duration>` | Repeat a request with an ID for up to this long after a lost reply or `OUTCOME_UNKNOWN`. With `--managed`, also search this long for a leader before the request is sent. Off by default. |
 | `--out <file>` | Write reply bytes to a file |
 | `--new-password-file <file>` | Read the new password for CREATE USER PASSWORD or ALTER USER [ADD] PASSWORD |
 
@@ -85,7 +85,7 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - `EXPLAIN` prints how a read finds its blocks. See [Check how a read runs](#check-how-a-read-runs).
 - Writes print the affected chunk's new version.
-- Area writes and `SET CHUNKS` print `chunks`, `blocks` and `versions`, a list of `[cx, cy, version]` or `[cx, cy, cz, version]`. JSON prints `{chunks,blocks,versions}`. With `RETURNING` the rows follow in the form of SET BLOCK. Inside a transaction `versions` is null.
+- Area writes, `COPY`, `MOVE` and `SET CHUNKS` print `chunks`, `blocks` and `versions`, a list of `[cx, cy, version]` or `[cx, cy, cz, version]`. JSON prints `{chunks,blocks,versions}`. With `RETURNING` the rows follow in the form of SET BLOCK. Inside a transaction `versions` is null.
 - `COMMIT` prints one revision, or `txn` and `versions` with a revision for each written table when it wrote several tables or had an ID. `SHOW COMMIT` adds `durability` and prints `NULL` for an unknown ID.
 
 Values print as CQL literals: numbers, booleans, `NULL`, quoted text, `x'hex'` bytes and `b'bits'`.
@@ -169,7 +169,7 @@ The error code determines the retry class. The code and `reason` identify [termi
 | --- | --- | --- |
 | 1 | `fatal` | `PROTOCOL`, `BAD_REQUEST`, `AUTH_REQUIRED`, `AUTH_FAILED`, `PERMISSION_DENIED`, `SYNTAX`, `INVALID_ARGUMENT`, `OUT_OF_RANGE`, `NO_TABLE`, `TABLE_EXISTS`, `UNKNOWN_COMMAND`, `CHECK_FAILED`, `MIGRATION_MISMATCH`, `SLOT_BUSY`, `SLOT_LOST`, `RESYNC_REQUIRED`, `CANCELLED`, `TIMEOUT`, `KILLED`, `INTERNAL` and unknown codes |
 | 2 | `reread` | `VERSION_MISMATCH`, `CONDITION_FAILED`, `SCHEMA_MISMATCH` |
-| 3 | `rerun` | `CONFLICT`; roll back and rerun the transaction |
+| 3 | `rerun` | `CONFLICT`; roll back and rerun the transaction, or run a single COPY or MOVE again |
 | 4 | `backoff` | `BUSY`, `DISK_FULL`, `RATE_LIMITED` |
 | 5 | `unknown_outcome` | `OUTCOME_UNKNOWN`, or a connection lost or timed out after a statement was sent; determine whether the write applied before retrying |
 
@@ -351,7 +351,7 @@ For connection state, see [Transactions](TRANSACTIONS.md).
 `SHOW STATUS` reports the server `version`, `uptime_ms`, `read_only`, the directory's and each table's enabled features with raw unsigned `compat`, `ro_compat` and `incompat` masks, each table's `state`, `reason`, `role` and `epoch`, the `fenced` tables, and `activation_pending`.
 State `frozen` identifies a fenced table whose durable slot frontier stopped. The reason says what stopped it.
 It requires `MONITOR` or `ADMIN` on `*`.
-When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
+When the server has WAL archiving enabled, `SHOW STATUS` includes the archive mode (`dir` or `command`), `last_seal_ms`, `last_txn`, the last pass's nullable `error`, `staged_bytes` awaiting shipment and the last seal `revision` for each listed table. See [Backups and archiving](BACKUP.md#monitor-wal-archiving).
 `ENABLE FEATURE '<name>'` explicitly enables a registered feature for the directory and its affected tables; it requires `ADMIN` on `*`, and activation can change which server versions can open the data.
 `SHOW TABLE STATS <table>` reports `epoch`, the nullable `revision`, `dims`, `chunks`, `present_blocks`, `tombstones`, `retained_deletion_floor`, `loaded_chunks`, `files`, `disk_bytes`, `slots` and `watches`. It requires `READ` on the table or `MONITOR` on `*`.
 `present_blocks` counts occupied block positions, including those with zero or NULL values. The server publishes the chunk and present-block counts together when a transaction commits.
@@ -371,6 +371,21 @@ chunk-cli --uri "$CHUNKDB_URI" --in a.bin --in 2=b.bin 'SET CHUNKS IN world (0 0
 AREA takes chunk coordinates and BLOCKS takes block coordinates. Without WHERE, SET changes only present blocks. With WHERE it also creates blocks where the condition is true.
 SET CHUNKS takes one full chunk form for each chunk, such as the files that `--out` writes. The CLI checks every form against the current schema before it sends the batch. If a condition fails, `VERSION_MISMATCH` names the `chunk` and its `current` version, and exits 2.
 These writes take a final `TAG $n` and no ID of their own. To repeat an area write safely, put it in a [transaction file with an ID](TRANSACTIONS.md#request-ids). Transaction files take no parameter files, so run SET CHUNKS in the shell after `--id <id> BEGIN`. See [area writes](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/area-writes.md) for the rules and limits.
+
+## Copy and move areas
+
+`COPY` places the blocks of a selection at another position, in the same table or in another one. `MOVE` does the same inside one table and removes the blocks from their old place. Both need a server that reports `area_copy` in `hello`. Each statement is one commit.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "COPY BLOCKS 0 0 TO 9 4 FROM plans INTO world AT -5 30"
+chunk-cli --uri "$CHUNKDB_URI" --json "COPY AREA 0 0 TO 1 1 FROM plans INTO world AT 32 0 CLEAR ABSENT WHERE kind > 0 RETURNING kind"
+chunk-cli --uri "$CHUNKDB_URI" "MOVE BLOCKS -5 30 TO 4 34 IN world AT -3 31"
+```
+
+AT takes the block coordinates of the lowest corner at the new position. An absent block leaves its target position alone, and `CLEAR ABSENT` deletes the block there. WHERE reads the source table, and its `$n` values have the types of the source columns.
+Columns pair by name. If a column of the source is missing in the target or has another type, the server returns `INVALID_ARGUMENT reason=incompatible_columns`.
+The output is the one of an area write. Counts, versions and RETURNING rows describe the target table. With several addresses and no `--managed`, name the target table in the URI.
+Both statements take a final `TAG $n` and no ID. If a table is dropped or replaced meanwhile, the statement returns `CONFLICT reason=table_changed`, changes nothing and exits 3. Run it again. See [copy and move areas](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/copy-area.md) for the rules and limits.
 
 ## Find blocks by value
 
@@ -433,6 +448,7 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
 | EXPLAIN | Put it in front of GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE. See [Check how a read runs](#check-how-a-read-runs). |
 | SET AREA, SET BLOCKS, DELETE AREA, DELETE BLOCKS, SET CHUNKS | Statement. See [Write areas and several chunks](#write-areas-and-several-chunks). |
+| COPY AREA, COPY BLOCKS, MOVE AREA, MOVE BLOCKS | Statement. See [Copy and move areas](#copy-and-move-areas). |
 | PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
 | TAG | Append `TAG $n` to a write and pass its bytes with `--in`. See [Tag a write](FEED.md#tag-a-write). |
 | ID, SHOW COMMIT | `--id <id>` before the statement, or `ID $n` with `--in`. See [Request IDs](TRANSACTIONS.md#request-ids). |
@@ -449,7 +465,6 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | WATCH SLOT MEMBER | `watch <table> --slot <slot> --member <name> --ack-timeout-ms <ms>`. See [Join a slot group](FEED.md#join-a-slot-group). |
 | WATCH CATALOG | `watch --catalog [--after epoch:revision]`. See [Feed](FEED.md#watch-the-catalog). |
 | WATCH REPLICATION | `watch <table> --replication [--after epoch:revision]`. See [Feed](FEED.md#watch-replication). |
-| REPLICATION HELLO, REPLICATION FETCH SNAPSHOT, REPLICATION FETCH TREE | Raw statements in a [dedicated peer shell](CONNECTION.md#one-members-view) on one endpoint. Use `--in` for the member record of HELLO. |
 | CREATE SLOT, DROP SLOT, SHOW SLOTS | Statement. CREATE and DROP take IF EPOCH. SHOW SLOTS accepts ON and PREFIX. See [Feed](FEED.md). |
 | APPLY, APPLY CATALOG, SHOW APPLIED CATALOG, APPLY GROUP | Statement with [a push input file where required](FEED.md#apply-replication-and-catalog-pushes). APPLY GROUP takes one push file for each table of a transaction. |
 | CREATE USER, ALTER USER, DROP USER, GRANT, REVOKE, SHOW USERS | Statement. Use `--new-password-file` for `PASSWORD` or `ADD PASSWORD`. See [Users](USERS.md). |

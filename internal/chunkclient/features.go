@@ -99,6 +99,7 @@ func validateArchiveStatus(archive Value) error {
 	const statement = "SHOW STATUS archive"
 	if err := validateReplyFields(statement, archive,
 		replyField{"mode", KindBulk, false}, replyField{"last_seal_ms", replyUint, false},
+		replyField{"last_txn", replyUint, false},
 		replyField{"error", KindBulk, true}, replyField{"staged_bytes", replyUint, false},
 		replyField{"tables", KindArray, false},
 	); err != nil {

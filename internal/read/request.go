@@ -21,12 +21,13 @@ const (
 	Describe
 	ScanIndex
 	statementScanChunks
-	// Returning is SET or DELETE with RETURNING.
+	// Returning is SET, DELETE, COPY or MOVE with RETURNING.
 	Returning
 )
 
 type Info struct {
-	Kind  statementKind
+	Kind statementKind
+	// Table is the table of the reply: of COPY the target.
 	Table string
 	// Columns are the names after COLUMNS.
 	Columns []string
@@ -62,7 +63,8 @@ func Classify(statement string) Info {
 		}
 		return ""
 	}
-	if (keyword(0) == "SET" || keyword(0) == "DELETE") && (keyword(1) == "BLOCK" || keyword(1) == "AREA" || keyword(1) == "BLOCKS") {
+	if (keyword(0) == "SET" || keyword(0) == "DELETE") && keyword(1) == "BLOCK" ||
+		cql.AreaWrite(statement) && (keyword(1) == "AREA" || keyword(1) == "BLOCKS") {
 		for _, token := range tokens[2:] {
 			for at := 0; at+len("RETURNING") <= len(token); at++ {
 				if strings.EqualFold(token[at:at+len("RETURNING")], "RETURNING") {
@@ -288,7 +290,7 @@ func classifyReturning(tokens []string) Info {
 		return ""
 	}
 	target := "IN"
-	if keyword(0) == "DELETE" {
+	if keyword(0) == "DELETE" || keyword(0) == "COPY" {
 		target = "FROM"
 	}
 	table := -1
@@ -298,6 +300,13 @@ func classifyReturning(tokens []string) Info {
 			table = i + 1
 			break
 		}
+	}
+	if table >= 0 && keyword(0) == "COPY" {
+		// FROM source INTO target
+		if keyword(table+1) != "INTO" {
+			return Info{}
+		}
+		table += 2
 	}
 	if table < 0 || table >= len(tokens) {
 		return Info{}

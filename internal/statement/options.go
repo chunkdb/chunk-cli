@@ -24,7 +24,8 @@ type Options struct {
 	// ID is the request ID of a write, a transaction or SHOW COMMIT.
 	ID string
 	// RetryID is how long a request with an ID is repeated after its outcome
-	// became unknown; zero never repeats it.
+	// became unknown; zero never repeats it. In a managed group the search for
+	// a leader before the first attempt can take as long.
 	RetryID time.Duration
 	// NewPasswordFile holds the password of CREATE USER / ALTER USER ...
 	// PASSWORD.

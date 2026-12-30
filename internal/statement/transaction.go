@@ -37,11 +37,11 @@ func ControlOf(statement string) txnControl {
 	return NoControl
 }
 
-// isWrite reports whether a statement is SET BLOCK, SET CHUNK or DELETE
-// BLOCK, which answer `_` inside a transaction.
+// isWrite reports whether a statement is a SET, DELETE, COPY or MOVE. Writes
+// of one block or chunk answer `_` inside a transaction.
 func isWrite(statement string) bool {
 	tokens := cql.Tokens(statement)
-	return len(tokens) > 0 && (strings.EqualFold(tokens[0], "SET") || strings.EqualFold(tokens[0], "DELETE"))
+	return len(tokens) > 0 && (strings.EqualFold(tokens[0], "SET") || strings.EqualFold(tokens[0], "DELETE") || cql.AreaCopy(statement))
 }
 
 // Transaction mirrors the connection's transaction state for the shell prompt

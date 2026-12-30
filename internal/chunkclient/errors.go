@@ -96,7 +96,7 @@ func (e *ServerError) AdmissionRefused() bool {
 // transaction can answer. They end it without writing.
 func (e *ServerError) commitEnded() bool {
 	switch e.Keys["reason"] {
-	case "id_reused", "id_transcript", "id_result_too_large", "archive_enabled":
+	case "id_reused", "id_transcript", "id_result_too_large":
 		return e.Code == "INVALID_ARGUMENT"
 	case "feature_disabled":
 		return e.Code == "INVALID_ARGUMENT" && e.Keys["feature"] == "commit_groups"

@@ -106,6 +106,75 @@ func TestAreaWriteWire(t *testing.T) {
 	}
 }
 
+func TestAreaCopyWire(t *testing.T) {
+	hello := testwire.FeatureHello("area_copy")
+	reply := func(versions string, rows ...string) string {
+		return testwire.Map(append([]string{"chunks", ":1\r\n", "blocks", ":2\r\n", "versions", versions}, rows...)...)
+	}
+	const versions = "*1\r\n*3\r\n:-1\r\n:0\r\n:42\r\n"
+	for _, statement := range []string{
+		"COPY AREA 0 0 TO 1 1 FROM plans INTO world AT -5 30",
+		"COPY AREA AROUND 0 0 RADIUS 1 FROM plans INTO world AT 0 0 CLEAR ABSENT WHERE v > 1",
+		"MOVE BLOCKS -5 30 TO 4 34 IN world AT -3 31",
+	} {
+		for _, json := range []bool{false, true} {
+			want, args := "chunks = 1\nblocks = 2\nversions:\n  1) [-1, 0, 42]\n", []string{statement}
+			if json {
+				want, args = `{"chunks":1,"blocks":2,"versions":[[-1,0,42]]}`+"\n", []string{"--json", statement}
+			}
+			code, out, failure := runSessions(t, "", [][]testwire.Exchange{testwire.Conversation(hello, testwire.Sent(statement, reply(versions)))}, args...)
+			if code != 0 || out != want || failure != "" {
+				t.Fatal(statement, code, out, failure)
+			}
+		}
+	}
+
+	// The rows have the columns of the target table.
+	const copied = "COPY BLOCKS 0 0 TO 1 0 FROM plans INTO world AT -2 0 WHERE wide = $1 RETURNING * TAG $2"
+	describe := testwire.Describe(testwire.Epoch, 1, testwire.Column("v", "u8", 1), 1, 2)
+	rows := "*2\r\n*3\r\n:-2\r\n:0\r\n:7\r\n*3\r\n:-1\r\n:0\r\n:8\r\n"
+	value, tag := testwire.WriteMigrationFile(t, "\x01\x00\x00\x00"), testwire.WriteMigrationFile(t, "tag")
+	run := func(result string) (int, string, string) {
+		return runSessions(t, "", [][]testwire.Exchange{testwire.Conversation(hello, testwire.Sent("DESCRIBE world", describe),
+			testwire.Sent(copied, result, "\x01\x00\x00\x00", "tag"))}, "--json", "--in", value, "--in", "2="+tag, copied)
+	}
+	code, out, failure := run(reply(versions, "rows", rows))
+	if code != 0 || failure != "" || out != `{"chunks":1,"blocks":2,"versions":[[-1,0,42]],"rows":[{"x":-2,"y":0,"values":{"v":7}},{"x":-1,"y":0,"values":{"v":8}}]}`+"\n" {
+		t.Fatal(code, out, failure)
+	}
+	for _, bad := range []string{reply(versions), reply(versions, "rows", "*1\r\n*4\r\n:0\r\n:0\r\n:1\r\n:2\r\n")} {
+		if code, out, failure := run(bad); code != 1 || out != "" || failure == "" {
+			t.Fatalf("%q: %d %q %q", bad, code, out, failure)
+		}
+	}
+
+	const move = "MOVE AREA 0 0 TO 0 0 IN world AT 1 0"
+	for _, bad := range []string{":42\r\n", "_\r\n", reply("_\r\n"), reply("*0\r\n")} {
+		code, out, failure := runSessions(t, "", [][]testwire.Exchange{testwire.Conversation(hello, testwire.Sent(move, bad))}, move)
+		if code != 1 || out != "" || !strings.Contains(failure, "MOVE") {
+			t.Fatalf("%q: %d %q %q", bad, code, out, failure)
+		}
+	}
+	code, _, failure = runSessions(t, "", [][]testwire.Exchange{testwire.Conversation(hello,
+		testwire.Sent(move, "-ERR CONFLICT reason=table_changed the table was replaced\r\n"))}, move)
+	if code != 3 || !strings.Contains(failure, "reason=table_changed") {
+		t.Fatal(code, failure)
+	}
+
+	// A conflict outside a transaction leaves nothing to roll back.
+	code, out, failure = runSessions(t, move+"\nPING\n", [][]testwire.Exchange{testwire.Conversation(hello,
+		testwire.Sent(move, "-ERR CONFLICT reason=duration waited too long\r\n"), testwire.Sent("PING", "+PONG\r\n"))}, "shell")
+	if !strings.Contains(out, "PONG\n") || !strings.Contains(failure, "reason=duration") || strings.Contains(failure, "ROLLBACK") {
+		t.Fatal(code, out, failure)
+	}
+
+	code, out, failure = runSessions(t, "BEGIN\n"+move+"\nCOMMIT\n", [][]testwire.Exchange{testwire.Conversation(hello,
+		testwire.Sent("BEGIN", "+OK\r\n"), testwire.Sent(move, reply("_\r\n")), testwire.Sent("COMMIT", ":43\r\n"))}, "shell")
+	if code != 0 || failure != "" || !strings.Contains(out, "versions = NULL\n") || !strings.Contains(out, "43\n") {
+		t.Fatal(code, out, failure)
+	}
+}
+
 func TestSetChunksWire(t *testing.T) {
 	form := string(testwire.ChunkForm(1, 0, []uint16{1, 6}, [][]byte{{0}, {0, 0, 0, 0}}))
 	first := testwire.WriteMigrationFile(t, form)
@@ -141,6 +210,8 @@ func TestUnsupportedStatementsAreNotSent(t *testing.T) {
 	}{
 		{"area_writes", nil, []string{"SET AREA 0 0 TO 1 1 IN world v = 1"}},
 		{"area_writes", nil, []string{"DELETE BLOCKS 0 0 TO 1 1 FROM world RETURNING *"}},
+		{"area_copy", []string{"area_writes"}, []string{"COPY AREA 0 0 TO 1 1 FROM plans INTO world AT 4 4"}},
+		{"area_copy", []string{"area_writes"}, []string{"MOVE BLOCKS 0 0 TO 1 1 IN world AT 4 4 RETURNING *"}},
 		{"request_ids", nil, []string{"--in", id, idWrite}},
 		{"request_ids", nil, []string{"--id", "a", "--retry-id", "1s", "DELETE BLOCK 0 0 FROM world"}},
 		{"request_ids", nil, []string{"--id", "a", "SHOW COMMIT"}},
@@ -190,8 +261,8 @@ func TestRequestIDWire(t *testing.T) {
 			t.Fatal(args, code, failure.String())
 		}
 	}
-	for _, statement := range []string{"SET AREA 0 0 TO 1 1 IN world v = 1", "GET BLOCK 0 0 FROM world", idWrite} {
-		code, out, failure := runSessions(t, "", [][]testwire.Exchange{{testwire.FeatureHello("request_ids", "area_writes"), {}}}, "--id", "a", statement)
+	for _, statement := range []string{"SET AREA 0 0 TO 1 1 IN world v = 1", "MOVE AREA 0 0 TO 1 1 IN world AT 4 4", "GET BLOCK 0 0 FROM world", idWrite} {
+		code, out, failure := runSessions(t, "", [][]testwire.Exchange{{testwire.FeatureHello("request_ids", "area_writes", "area_copy"), {}}}, "--id", "a", statement)
 		if code != 1 || out != "" || !strings.Contains(strings.ToLower(failure), "id") {
 			t.Fatal(statement, code, out, failure)
 		}
@@ -353,12 +424,59 @@ func TestSynchronousGroupStatusWire(t *testing.T) {
 	checkBadAdminReply(t, statement, testwire.Map(fields...), "failures_tolerated")
 }
 
-func TestRepeatWriteOnNewLeader(t *testing.T) {
-	hello := func(member, role, leader string, term uint64) testwire.Exchange {
-		greeting := testwire.GroupHello(member, role, leader, term)
-		greeting.Reply = strings.Replace(greeting.Reply, "*2\r\n"+testwire.Bulk("failover"), "*3\r\n"+testwire.Bulk("request_ids")+testwire.Bulk("failover"), 1)
-		return greeting
+// groupHelloWithIDs is the greeting of a group member that takes request IDs.
+func groupHelloWithIDs(member, role, leader string, term uint64) testwire.Exchange {
+	greeting := testwire.GroupHello(member, role, leader, term)
+	greeting.Reply = strings.Replace(greeting.Reply, "*2\r\n"+testwire.Bulk("failover"), "*3\r\n"+testwire.Bulk("request_ids")+testwire.Bulk("failover"), 1)
+	return greeting
+}
+
+func TestRequestWithIDWaitsForElection(t *testing.T) {
+	const write = "SET BLOCK 0 0 IN world v = 7"
+	// One more sweep than the usual search makes, then a leader.
+	election := func(sweeps int, then ...[]testwire.Exchange) [][]testwire.Exchange {
+		var sessions [][]testwire.Exchange
+		for range sweeps {
+			sessions = append(sessions, []testwire.Exchange{groupHelloWithIDs("a", "candidate", "", 1), {}})
+		}
+		return append(sessions, then...)
 	}
+	leader := groupHelloWithIDs("a", "leader", "a", 2)
+	file := testwire.WriteTransactionFile(t, write+"\n")
+	for _, tc := range []struct {
+		name     string
+		retry    string
+		command  []string
+		sessions [][]testwire.Exchange
+		code     int
+		want     string
+	}{
+		// The repeats still get their full time after a search of a second.
+		{"write", "2s", []string{write}, election(7, testwire.Conversation(leader, testwire.Sent(idWrite, "", "a")),
+			testwire.Conversation(leader, testwire.Sent(idWrite, ":42\r\n", "a"))), 0, "42\n"},
+		{"transaction", "3s", []string{"transaction", file}, election(7, testwire.Conversation(leader, testwire.Sent("BEGIN ID $1", "+OK\r\n", "a"),
+			testwire.Sent(write, "_\r\n"), testwire.Sent("COMMIT", commitMap("7", "world", ":42\r\n")))), 0, "txn = 7"},
+		{"no leader in time", "1500ms", []string{write}, election(7), 1, "no serving replication leader"},
+		{"no leader for the transaction", "1500ms", []string{"transaction", file}, election(7), 1, "no serving replication leader"},
+		{"without --retry-id", "", []string{write}, election(6), 1, "no serving replication leader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := []string{"--managed", "--id", "a"}
+			if tc.retry != "" {
+				args = append(args, "--retry-id", tc.retry)
+			}
+			started := time.Now()
+			code, out, failure := runSessions(t, "", tc.sessions, append(args, tc.command...)...)
+			if code != tc.code || !strings.Contains(out+failure, tc.want) || code != 0 && out != "" || time.Since(started) > 3500*time.Millisecond {
+				t.Fatal(code, out, failure, time.Since(started))
+			}
+		})
+	}
+}
+
+func TestRepeatWriteOnNewLeader(t *testing.T) {
+	hello := groupHelloWithIDs
 	const pending = "-ERR OUTCOME_UNKNOWN stage=replication_quorum reason=leader_changed the next leader decides\r\n"
 	first, firstDone := testwire.ServeExchanges(t, [][]testwire.Exchange{
 		testwire.Conversation(hello("a", "leader", "a", 1), testwire.Sent(idWrite, pending, "a")), {hello("a", "follower", "b", 2)}})

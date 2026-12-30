@@ -103,6 +103,8 @@ Data
   EXPLAIN before GET AREA, GET BLOCKS with TO or WHERE, SCAN CHUNKS or AGGREGATE
   shows how the read finds its blocks, without reading a chunk.
   SET | DELETE AREA, AREA AROUND or BLOCKS [WHERE] [RETURNING], SET CHUNKS
+  COPY selection FROM source INTO target AT x y [z] [CLEAR ABSENT] [WHERE] [RETURNING]
+  MOVE selection IN table AT x y [z] with the same options
   SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH, TAG $n and ID $n.
   IF VERSION requires a single server address or --managed.
 Tables and migrations
@@ -123,7 +125,6 @@ Feeds
   APPLY $1, APPLY CATALOG $1, SHOW APPLIED CATALOG
   APPLY GROUP $1 [$2 ...] applies one commit, also over several tables.
   SHOW REPLICATION GROUP reports the local member's state.
-  REPLICATION HELLO and REPLICATION FETCH use a dedicated single-address shell.
   Use chunk-cli watch <table> for WATCH and --area-input for WATCH AREA.
   Use --channel <name> to select commits by their published message channel.
   Use watch <table> --replication for WATCH REPLICATION.

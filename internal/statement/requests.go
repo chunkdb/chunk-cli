@@ -55,6 +55,9 @@ func requireFeatures(info *chunkclient.ServerInfo, statement string, parameters 
 		return require("EXPLAIN", "explain")
 	}
 	if cql.AreaWrite(statement) {
+		if cql.AreaCopy(statement) {
+			return require("this write", "area_copy")
+		}
 		return require("this write", "area_writes")
 	}
 	if index, _ := write.IDParameter(statement); index != 0 {

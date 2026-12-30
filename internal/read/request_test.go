@@ -50,6 +50,26 @@ func TestStatementReplyClassification(t *testing.T) {
 			t.Errorf("%s: %+v", statement, got)
 		}
 	}
+	// COPY returns rows of its target.
+	for statement, columns := range map[string]string{
+		"COPY AREA 0 0 TO 1 1 FROM plans INTO world AT 4 4 CLEAR ABSENT WHERE kind = 1 RETURNING kind, n TAG $1": "kind,n",
+		"copy blocks 0 0 TO 1 1FROM into into world at 4 4 returning old *":                                      "",
+		"COPY AREA AROUND 0 0 0 RADIUS 1 FROM returning INTO world AT 0 0 0 RETURNING NEW n":                     "n",
+		"MOVE BLOCKS 0 0 TO 1 1 IN world AT 4 4 WHERE returning = 1 RETURNING returning":                         "returning",
+	} {
+		got := Classify(statement)
+		if got.Kind != Returning || !got.AreaWrite || got.Table != "world" || strings.Join(got.Columns, ",") != columns {
+			t.Errorf("%s: %+v", statement, got)
+		}
+	}
+	for _, statement := range []string{
+		"COPY AREA 0 0 TO 1 1 FROM returning INTO world AT 4 4",
+		"COPY AREA 0 0 TO 1 1 FROM plans RETURNING *", "MOVE BLOCK 0 0 IN world AT 1 1 RETURNING *",
+	} {
+		if got := Classify(statement); got.Kind != Other {
+			t.Errorf("%s: %+v", statement, got)
+		}
+	}
 	if got := Classify(`SET BLOCK 0 0 IN world returning = kind`); got.Kind != Other {
 		t.Fatalf("plain write: %+v", got)
 	}

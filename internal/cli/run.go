@@ -164,7 +164,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	client, endpoint, err := target.OpenCommand(login)
+	search := opts.Statement.RetryID
+	if shell {
+		search = 0 // The flag then belongs to the statements of the shell.
+	}
+	client, endpoint, err := target.OpenCommand(login, search)
 	if err != nil {
 		return fail(err)
 	}
