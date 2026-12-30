@@ -101,6 +101,8 @@ Data
   GET BLOCKS, AGGREGATE CHUNK|AREA|BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES,
   SHOW TABLE STATS
   SET | DELETE AREA, AREA AROUND or BLOCKS [WHERE] [RETURNING], SET CHUNKS
+  COPY selection FROM source INTO target AT x y [z] [CLEAR ABSENT] [WHERE] [RETURNING]
+  MOVE selection IN table AT x y [z] with the same options
   SET BLOCK, DELETE BLOCK and SET CHUNK also take PUBLISH, TAG $n and ID $n.
   IF VERSION requires a single server address or --managed.
 Tables and migrations

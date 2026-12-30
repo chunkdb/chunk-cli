@@ -10,6 +10,7 @@ Version 2 works with chunkdb 2.x servers only. The "Breaking" section lists what
 
 ### Added
 - Update or delete blocks over AREA, AREA AROUND and BLOCKS and replace several chunks with SET CHUNKS. Print chunk and block counts, chunk versions and typed RETURNING rows, and check every chunk form before sending.
+- Copy blocks to another position or table with COPY and move them inside a table with MOVE, over AREA, AREA AROUND and BLOCKS. Print the counts, versions and typed RETURNING rows of the target table, route COPY by its target table, and refuse both before sending when the server does not report `area_copy`. Part of chunkdb/chunkdb#492.
 - Give a write, a transaction or a transaction file a request ID with `--id`, look its result up with SHOW COMMIT, and repeat it after an unknown outcome with `--retry-id <duration>`. The CLI still never repeats a write by default.
 - Apply commits over several tables with APPLY GROUP, and schema, collect and compact pushes with APPLY. Print `split_transactions` of RESTORE TABLE ... ALLOW SPLIT and the mode, durable positions and member progress of SHOW REPLICATION GROUP.
 - Inspect managed replication groups with `group` and use `--managed` to route statements and watches to the serving leader. Reconnect after elections, send a statement refused for leadership once more to the new leader, and never resend a write whose outcome is unknown. Part of chunkdb/chunkdb#155.

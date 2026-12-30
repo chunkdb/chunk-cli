@@ -83,6 +83,8 @@ Examples:
   chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1 IF ABSENT'
   chunk-cli --in a.bin --in 2=b.bin 'SET CHUNKS IN world (0 0 $1), (1 0 $2 IF ABSENT)'
   chunk-cli "SET AREA 0 0 TO 3 3 IN world id = 1 WHERE id = 0 RETURNING OLD id"
+  chunk-cli "COPY BLOCKS 0 0 TO 9 4 FROM plans INTO world AT -5 30 CLEAR ABSENT"
+  chunk-cli "MOVE BLOCKS -5 30 TO 4 34 IN world AT -3 31"
   chunk-cli --id "$(uuidgen)" --retry-id 30s "SET BLOCK 10 4 IN world id = 8"
   chunk-cli --uri chunks://admin@db.example:4242/ shell
   chunk-cli --uri chunks://admin@a.example,b.example/ group

@@ -4,7 +4,7 @@ This audit covers chunkdb `fdd41264a10fd3e9084c2c3a6d0d3efc9ac86228` from `origi
 
 **Statement** means `chunk-cli [options] "<CQL>"` or a line in `chunk-cli shell`. [The statement executor][exec] sends the original CQL. Use the stream and transaction commands where the server keeps state on a connection. Coordinates below take two or three axes as required by the table. Options through the generic command retain server syntax and ordering rules.
 
-The baseline predates area writes, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT and synchronous groups. Their rows describe servers that report the named HELLO feature.
+The baseline predates area writes, COPY, MOVE, SET CHUNKS, request IDs, commits over several tables, APPLY GROUP over several tables, ALLOW SPLIT and synchronous groups. Their rows describe servers that report the named HELLO feature.
 
 Use a single endpoint for all `IF VERSION` guards, connection IDs and peer commands. See [address selection](CONNECTION.md#several-addresses-for-one-table).
 
@@ -35,6 +35,7 @@ Use a single endpoint for all `IF VERSION` guards, connection IDs and peer comma
 | `RECOVER TABLE table`<br>`CHECK TABLE table [CHUNK point / AREA first TO last / AREA AROUND center RADIUS r]`<br>`PROMOTE TABLE table` | Raw Exec only: operator statements run as quoted CQL. See [Backup](BACKUP.md#check-for-damaged-chunks) and [Connection](CONNECTION.md#promote-a-follower) → [reply dispatch][dispatch] |
 | `MIGRATE 'name' statement [; statement ...]` and `SHOW MIGRATIONS` | Statement, [`migrate file`][migrations] or [`migrations`][migrations-list]. Steps are CREATE/ALTER/DROP TABLE, CREATE/DROP SLOT, GRANT and REVOKE, subject to the server’s migration restrictions. |
 | `SET AREA first TO last`, `SET AREA AROUND center RADIUS r` or `SET BLOCKS first TO last`, `IN table column = expression [, ...]`<br>`DELETE` over the same selections `FROM table`<br>`WHERE`, `RETURNING [OLD/NEW]`, `TAG $n` | Statement on a server with `area_writes` → [counts and versions][area-write] and [typed rows][returning] |
+| `COPY` over the same selections `FROM source INTO target AT point`<br>`MOVE` over the same selections `IN table AT point`<br>`CLEAR ABSENT`, `WHERE`, `RETURNING [OLD/NEW]`, `TAG $n` | Statement on a server with `area_copy` → [counts and versions][area-write] and [typed rows][returning] of the target table |
 | `SET CHUNKS IN table (cx cy [cz] $n [IF VERSION v / IF ABSENT]), ... [TAG $n]` | Statement on a server with `area_writes`, with one `--in n=file` for each form → [checked chunk imports][import] and [counts and versions][area-write] |
 | `ID $n` as the last clause of SET BLOCK, DELETE BLOCK, SET CHUNK and BEGIN<br>`SHOW COMMIT $1` | `--id id`, or the clause with `--in`, on a server with `request_ids` → [ID clause][request-id]. [`--retry-id`][repeat] repeats after an unknown outcome. |
 | `BEGIN`, `BEGIN READ ONLY`, `BEGIN [TAG $n] [ID $n]`<br>`COMMIT`<br>`ROLLBACK` | [Shell on one connection][txn]. `--in file BEGIN TAG $1` or `--id id BEGIN` in the shell. [`transaction file`][txn-file] runs a unit with ordinary or READ ONLY BEGIN, or with `--id`. |
@@ -72,7 +73,7 @@ The [RESP reader][resp] decodes simple strings, errors, signed integers, big num
 | `+OK`, `+PONG`, `+applied`, `+skipped` | [Common validators][admin] and [formatter][output]. BEGIN/ROLLBACK use [the shell transaction][txn], and UNWATCH drains to OK. |
 | Committed revision for writes without RETURNING<br>retained deletion floor for COMPACT<br>null for staged writes<br>nullable revision for COMMIT | [Statement dispatch][dispatch] and [shell transaction][txn]. |
 | COMMIT `{txn,versions}` after writes in several tables or BEGIN ID, with nullable revisions by table name<br>SHOW COMMIT null or the same map with `durability` | [Commit decoder][commit-reply] and [formatter][output]. |
-| Area write and SET CHUNKS `{chunks,blocks,versions}` with `[cx,cy(,cz),version]` entries, null versions in a transaction, and `rows` with RETURNING | [Area write decoder][area-write] and [RETURNING renderer][returning]. |
+| Area write, COPY, MOVE and SET CHUNKS `{chunks,blocks,versions}` with `[cx,cy(,cz),version]` entries, null versions in a transaction, and `rows` with RETURNING | [Area write decoder][area-write] and [RETURNING renderer][returning]. |
 | GET BLOCK row or null<br>`[version,row_or_null]`, `[schema_version,row_or_null]` or `[version,schema_version,row_or_null]` with metadata | [Typed block output][block] and [metadata][metadata]. Versions can be null even with values. |
 | GET BLOCKS point-list entries in request order, including duplicates and nulls<br>WITH VERSION wraps each entry, WITH SCHEMA wraps the whole list | [Point-list output][points]. |
 | GET BLOCKS by value `{rows,more,after}`, with `[x,y(,z),values...]` rows and a nullable opaque bulk cursor | [Value lookup output][lookup]. |
@@ -112,7 +113,7 @@ Errors use `-ERR CODE key=value ... message` with percent-escaped values. The [w
 | PROTOCOL, AUTH_REQUIRED, AUTH_FAILED, RATE_LIMITED | `login_reason` on final login refusal, `retry_after_ms` for auth bans and per-user admission. Check [terminal reasons][terminal-reader]. |
 | PERMISSION_DENIED | `right` and `table`, including an empty scope. |
 | VERSION_MISMATCH, CONDITION_FAILED, SCHEMA_MISMATCH | `current` is common to these errors. SET CHUNKS adds `chunk`. Schema errors also carry `actual` and `table`. Exit 2. |
-| CONFLICT | `reason` identifies the transaction conflict. Exit 3. |
+| CONFLICT | `reason` identifies the conflict of a transaction, or of a single COPY or MOVE. Exit 3. |
 | CHECK_FAILED | `check` names the failed constraint. |
 | INVALID_ARGUMENT | `option` or `feature` for the corresponding failures and `columns` on a missing lookup index. `id_reused`, `id_transcript`, `group_*` and `split_transactions` arrive in `reason`. |
 | OUT_OF_RANGE | `bound` and `limit` for RETURNING<br>`chunk`, `required` (when known), `limit` on an oversized area entry. |

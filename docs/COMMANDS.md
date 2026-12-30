@@ -84,7 +84,7 @@ Its revision is `NULL` when a read-only server cannot establish the writer's fro
 - `SET BLOCK` and `DELETE BLOCK` with `RETURNING` print `applied`, `version` and each returned block's coordinates and named values. JSON prints `{applied,version,rows}`. Each row contains `x`, `y`, optional `z` and a `values` object keyed by the selected column names, as in `{"x":2,"y":3,"values":{"x":9}}`.
 - GET AREA and rectangular GET BLOCKS with LIMIT or AFTER print `more` and `after` with their chunk summaries. JSON preserves the `chunks`, `more`, `after` page map.
 - Writes print the affected chunk's new version.
-- Area writes and `SET CHUNKS` print `chunks`, `blocks` and `versions`, a list of `[cx, cy, version]` or `[cx, cy, cz, version]`. JSON prints `{chunks,blocks,versions}`. With `RETURNING` the rows follow in the form of SET BLOCK. Inside a transaction `versions` is null.
+- Area writes, `COPY`, `MOVE` and `SET CHUNKS` print `chunks`, `blocks` and `versions`, a list of `[cx, cy, version]` or `[cx, cy, cz, version]`. JSON prints `{chunks,blocks,versions}`. With `RETURNING` the rows follow in the form of SET BLOCK. Inside a transaction `versions` is null.
 - `COMMIT` prints one revision, or `txn` and `versions` with a revision for each written table when it wrote several tables or had an ID. `SHOW COMMIT` adds `durability` and prints `NULL` for an unknown ID.
 
 Values print as CQL literals: numbers, booleans, `NULL`, quoted text, `x'hex'` bytes and `b'bits'`.
@@ -168,7 +168,7 @@ The error code determines the retry class. The code and `reason` identify [termi
 | --- | --- | --- |
 | 1 | `fatal` | `PROTOCOL`, `BAD_REQUEST`, `AUTH_REQUIRED`, `AUTH_FAILED`, `PERMISSION_DENIED`, `SYNTAX`, `INVALID_ARGUMENT`, `OUT_OF_RANGE`, `NO_TABLE`, `TABLE_EXISTS`, `UNKNOWN_COMMAND`, `CHECK_FAILED`, `MIGRATION_MISMATCH`, `SLOT_BUSY`, `SLOT_LOST`, `RESYNC_REQUIRED`, `CANCELLED`, `TIMEOUT`, `KILLED`, `INTERNAL` and unknown codes |
 | 2 | `reread` | `VERSION_MISMATCH`, `CONDITION_FAILED`, `SCHEMA_MISMATCH` |
-| 3 | `rerun` | `CONFLICT`; roll back and rerun the transaction |
+| 3 | `rerun` | `CONFLICT`; roll back and rerun the transaction, or run a single COPY or MOVE again |
 | 4 | `backoff` | `BUSY`, `DISK_FULL`, `RATE_LIMITED` |
 | 5 | `unknown_outcome` | `OUTCOME_UNKNOWN`, or a connection lost or timed out after a statement was sent; determine whether the write applied before retrying |
 
@@ -371,6 +371,21 @@ AREA takes chunk coordinates and BLOCKS takes block coordinates. Without WHERE, 
 SET CHUNKS takes one full chunk form for each chunk, such as the files that `--out` writes. The CLI checks every form against the current schema before it sends the batch. If a condition fails, `VERSION_MISMATCH` names the `chunk` and its `current` version, and exits 2.
 These writes take a final `TAG $n` and no ID of their own. To repeat an area write safely, put it in a [transaction file with an ID](TRANSACTIONS.md#request-ids). Transaction files take no parameter files, so run SET CHUNKS in the shell after `--id <id> BEGIN`. See [area writes](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/area-writes.md) for the rules and limits.
 
+## Copy and move areas
+
+`COPY` places the blocks of a selection at another position, in the same table or in another one. `MOVE` does the same inside one table and removes the blocks from their old place. Both need a server that reports `area_copy` in `hello`. Each statement is one commit.
+
+```sh
+chunk-cli --uri "$CHUNKDB_URI" "COPY BLOCKS 0 0 TO 9 4 FROM plans INTO world AT -5 30"
+chunk-cli --uri "$CHUNKDB_URI" --json "COPY AREA 0 0 TO 1 1 FROM plans INTO world AT 32 0 CLEAR ABSENT WHERE kind > 0 RETURNING kind"
+chunk-cli --uri "$CHUNKDB_URI" "MOVE BLOCKS -5 30 TO 4 34 IN world AT -3 31"
+```
+
+AT takes the block coordinates of the lowest corner at the new position. An absent block leaves its target position alone, and `CLEAR ABSENT` deletes the block there. WHERE reads the source table, and its `$n` values have the types of the source columns.
+Columns pair by name. If a column of the source is missing in the target or has another type, the server returns `INVALID_ARGUMENT reason=incompatible_columns`.
+The output is the one of an area write. Counts, versions and RETURNING rows describe the target table. With several addresses and no `--managed`, name the target table in the URI.
+Both statements take a final `TAG $n` and no ID. If a table is dropped or replaced meanwhile, the statement returns `CONFLICT reason=table_changed`, changes nothing and exits 3. Run it again. See [copy and move areas](https://github.com/chunkdb/chunkdb/blob/main/docs/reference/chunks/copy-area.md) for the rules and limits.
+
 ## Find blocks by value
 
 On a table with a fixed-width block column `kind`, enable `secondary_indexes` as an administrator, then create an index and look up values.
@@ -396,6 +411,7 @@ Use a quoted statement in a one-shot invocation or enter it on its own shell lin
 | GET BLOCK, SET BLOCK, DELETE BLOCK, AGGREGATE CHUNK, AREA or BLOCKS | Statement. Use `--in` for `$n` values. |
 | GET CHUNK, SET CHUNK, GET AREA, GET BLOCKS, SCAN CHUNKS, COMPACT TOMBSTONES, SHOW TABLE STATS | Statement. GET CHUNK with `--out` saves a chunk form. SET CHUNK with `--in` sends one. |
 | SET AREA, SET BLOCKS, DELETE AREA, DELETE BLOCKS, SET CHUNKS | Statement. See [Write areas and several chunks](#write-areas-and-several-chunks). |
+| COPY AREA, COPY BLOCKS, MOVE AREA, MOVE BLOCKS | Statement. See [Copy and move areas](#copy-and-move-areas). |
 | PUBLISH | End SET BLOCK, DELETE BLOCK or SET CHUNK with `PUBLISH 'channel' <message>`. Use `--in` for a message parameter. See [Feed](FEED.md#publish-a-message). |
 | TAG | Append `TAG $n` to a write and pass its bytes with `--in`. See [Tag a write](FEED.md#tag-a-write). |
 | ID, SHOW COMMIT | `--id <id>` before the statement, or `ID $n` with `--in`. See [Request IDs](TRANSACTIONS.md#request-ids). |
