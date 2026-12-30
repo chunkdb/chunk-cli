@@ -87,7 +87,17 @@ func TestCLIAreaPages(t *testing.T) {
 				}
 				s.fails(t, "INVALID_ARGUMENT", selector)
 				s.fails(t, "INVALID_ARGUMENT", selector+" LIMIT 3")
-				s.fails(t, "INVALID_ARGUMENT", selector+" LIMIT 1 AFTER 6 0"+third)
+				if hasAreaWithin(t, s) {
+					if past := read(selector + " LIMIT 1 AFTER 6 0" + third); past["more"] != false || past["after"] != nil || len(past["chunks"].([]any)) != 0 {
+						t.Fatal(past)
+					}
+					before := read(selector + " LIMIT 1 AFTER -5 9" + third)
+					if before["more"] != true || before["after"].([]any)[0] != json.Number("0") || len(before["chunks"].([]any)) != 0 {
+						t.Fatal(before)
+					}
+				} else {
+					s.fails(t, "INVALID_ARGUMENT", selector+" LIMIT 1 AFTER 6 0"+third)
+				}
 				for x := 0; x < 2; x++ {
 					s.ok(t, fmt.Sprintf("SET BLOCK %d 0%s IN t v=8", x, third))
 				}
@@ -484,6 +494,59 @@ func TestCLIScaleReturningAndReadOnlyTransactions(t *testing.T) {
 	if code, _, _ := s.cli(t, "", "transaction", file); code == 0 {
 		t.Fatal("a read-only transaction wrote")
 	}
+}
+
+// hasAreaWithin reports whether the server takes WITHIN and a cursor outside
+// the area.
+func hasAreaWithin(t *testing.T, s *testServer) bool {
+	t.Helper()
+	return strings.Contains(s.ok(t, "--json", "hello"), `"area_within"`)
+}
+
+// TestCLIAreaWithin divides a round area into two boxes. The parts together
+// hold the chunks of the whole one.
+func TestCLIAreaWithin(t *testing.T) {
+	s := startServer(t, false)
+	if !hasAreaWithin(t, s) {
+		t.Skip("the server does not report area_within")
+	}
+	const ball = "AREA AROUND 0 0 RADIUS 1"
+	const left, right = ball + " WITHIN -9 -9 TO -1 9", ball + " WITHIN 0 -9 TO 9 9"
+	s.ok(t, "CREATE TABLE field (kind u8) CHUNK 2 x 2")
+	s.ok(t, "SET BLOCKS -4 -4 TO 3 3 IN field kind = 1 WHERE NOT EXISTS")
+	for area, want := range map[string]string{ball: "20", left: "4", right: "16", ball + " WITHIN 1 1 TO 9 9": "0"} {
+		if got := s.ok(t, "AGGREGATE "+area+" FROM field COUNT(*)"); got != "count(*) = "+want+"\n" {
+			t.Fatalf("%s: %q", area, got)
+		}
+	}
+	if got := s.ok(t, "GET "+left+" FROM field"); !strings.HasPrefix(got, "chunk -1 0\n") || strings.Count(got, "chunk ") != 1 {
+		t.Fatalf("%q", got)
+	}
+	if got := s.ok(t, "SCAN CHUNKS FROM field "+right+" WITH DATA"); strings.Count(got, "\nchunk ") != 4 || strings.Contains(got, "chunk -1 0\n") {
+		t.Fatalf("%q", got)
+	}
+	// One cursor continues both parts.
+	if got := s.ok(t, "GET "+left+" FROM field LIMIT 2 AFTER 0 -1"); got != "more = false\nafter = NULL\n(empty)\n" {
+		t.Fatalf("%q", got)
+	}
+	if got := s.ok(t, "GET "+right+" FROM field LIMIT 2 AFTER -1 0"); !strings.HasPrefix(got, "more = true\nafter = [0, 0]\nchunk 0 -1\n") {
+		t.Fatalf("%q", got)
+	}
+	if got := s.ok(t, "GET BLOCKS 0 0 TO 3 3 FROM field LIMIT 1 AFTER -1 7"); !strings.HasPrefix(got, "more = true\nafter = [0, 0]\nchunk 0 0\n") {
+		t.Fatalf("%q", got)
+	}
+	s.ok(t, "CHECK TABLE field "+left)
+	if got := s.ok(t, "SET "+left+" IN field kind = 2"); !strings.HasPrefix(got, "chunks = 1\nblocks = 4\n") {
+		t.Fatalf("%q", got)
+	}
+	// AT names the corner of the whole ball, so both parts use the same one.
+	if got := s.ok(t, "COPY "+left+" FROM field INTO field AT 98 98"); !strings.HasPrefix(got, "chunks = 1\nblocks = 4\n") {
+		t.Fatalf("%q", got)
+	}
+	if got := s.ok(t, "GET BLOCK 98 100 FROM field"); got != "kind = 2\n" {
+		t.Fatalf("%q", got)
+	}
+	s.fails(t, "INVALID_ARGUMENT", "GET "+ball+" WITHIN 1 0 TO 0 0 FROM field")
 }
 
 // TestCLIScanArea lists the chunks of an AREA or AREA AROUND selector.

@@ -62,7 +62,7 @@ Use the file as input to the offline `chunkdb_restore` tool.
 chunk-cli --uri "$CHUNKDB_URI" --json "CHECK TABLE world AREA -1 0 TO 1 2"
 ```
 
-`CHECK TABLE` checks the image and WAL of each selected chunk with files, while the table serves. Use `CHUNK cx cy` for one chunk, `AREA cx0 cy0 TO cx1 cy1` for a rectangle, `AREA AROUND cx cy RADIUS r` for a radius, or omit the selector for the whole table. Use three coordinates per point on a three-dimensional table. The statement needs ADMIN on the table or MONITOR and a read-write server.
+`CHECK TABLE` checks the image and WAL of each selected chunk with files, while the table serves. Use `CHUNK cx cy` for one chunk, `AREA cx0 cy0 TO cx1 cy1` for a rectangle, `AREA AROUND cx cy RADIUS r` for a radius, optionally with [WITHIN](COMMANDS.md#divide-a-round-area), or omit the selector for the whole table. Use three coordinates per point on a three-dimensional table. The statement needs ADMIN on the table or MONITOR and a read-write server.
 
 The reply gives the checked count in `chunks` and lists each finding in `damaged` with its `chunk` coordinates, `file` relative to the table, diagnostic `code` and `detail`. An empty list means the check found no damage in the selection. From another connection, `SHOW CONNECTIONS` reports progress in `files_done` and `files_total` as chunk counts. Ctrl-C requests cancellation.
 

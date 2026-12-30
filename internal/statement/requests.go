@@ -50,6 +50,11 @@ func requireFeatures(info *chunkclient.ServerInfo, statement string, parameters 
 		}
 		return fmt.Errorf("%s needs a server with the feature %s, which this server does not report; nothing was sent", what, feature)
 	}
+	if cql.ClipsBall(statement) {
+		if err := require("WITHIN", "area_within"); err != nil {
+			return err
+		}
+	}
 	verb, rest := cql.Word(statement)
 	if strings.EqualFold(verb, "EXPLAIN") {
 		return require("EXPLAIN", "explain")

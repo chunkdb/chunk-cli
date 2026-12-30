@@ -71,6 +71,10 @@ func TestAreaPageClassificationAndOutput(t *testing.T) {
 	if classified.areaPage == nil || classified.areaPage.dims != 3 || classified.areaPage.limit != 2 || classified.areaPage.after == nil || *classified.areaPage.after != [3]int64{0, 2, 0} || !classified.withSchema || classified.Table != "after" || strings.Join(classified.Columns, ",") != "limit,after" {
 		t.Fatal(classified)
 	}
+	clipped := Classify(`GET AREA AROUND 1 2RADIUS 3WITHIN-1 0TO 5 6FROM within COLUMNS within WHERE within > 1 LIMIT 2 AFTER 9 9`)
+	if clipped.areaPage == nil || !clipped.areaPage.around || clipped.areaPage.first != [3]int64{-1} || clipped.areaPage.last != [3]int64{5, 6} || clipped.areaPage.limit != 2 || clipped.Table != "within" || strings.Join(clipped.Columns, ",") != "within" {
+		t.Fatal(clipped)
+	}
 	compressed := Classify("GET AREA-1-2 TO 0 0 FROM after COLUMNS limit,after LIMIT 1AFTER-1-2 WITH SCHEMA")
 	if compressed.areaPage == nil || compressed.areaPage.dims != 2 || compressed.Table != "after" || strings.Join(compressed.Columns, ",") != "limit,after" || !compressed.withSchema || compressed.areaPage.after == nil || *compressed.areaPage.after != ([3]int64{-1, -2, 0}) {
 		t.Fatal(compressed)
@@ -226,57 +230,151 @@ func TestAreaAggregateDecodeBudget(t *testing.T) {
 	}
 }
 
+// TestAreaProgressExactPrefixes compares every page end with a plain list of
+// cells, for cursors inside and outside the area.
 func TestAreaProgressExactPrefixes(t *testing.T) {
-	for _, dims := range []int{2, 3} {
-		for _, ball := range []bool{false, true} {
-			request := areaPageRequest{dims: dims, first: [3]int64{-1, -1, -1}, last: [3]int64{1, 1, 1}}
-			if ball {
-				radius := uint64(2)
-				request.first, request.around, request.radius = [3]int64{}, true, radius
-			}
-			var points [][3]int64
-			for x := int64(-2); x <= 2; x++ {
-				for y := int64(-2); y <= 2; y++ {
-					for z := int64(-2); z <= 2; z++ {
-						if dims == 2 && z != 0 {
-							continue
-						}
-						inside := x >= -1 && x <= 1 && y >= -1 && y <= 1 && (dims == 2 || z >= -1 && z <= 1)
-						if ball {
-							inside = x*x+y*y+z*z <= 4
-						}
-						if inside {
-							points = append(points, [3]int64{x, y, z})
-						}
+	for _, selector := range []string{
+		"-1 -1 TO 1 1", "-1 -1 -1 TO 0 1 0", "AROUND 0 0 RADIUS 2", "AROUND 0 0 0 RADIUS 1",
+		"AROUND 0 0 RADIUS 2 WITHIN 0 -1 TO 9 1", "AROUND 0 0 RADIUS 2 WITHIN 1 1 TO 2 2", "AROUND 0 0 RADIUS 1 WITHIN 1 1 TO 2 2",
+		"AROUND 0 0 0 RADIUS 2 WITHIN -2 0 1 TO 0 2 2", "AROUND 0 0 0 RADIUS 2 WITHIN 1 1 1 TO 2 2 2",
+	} {
+		request := parseAreaSelector(strings.Fields(selector))
+		if request == nil {
+			t.Fatal(selector)
+		}
+		var all, points [][3]int64
+		for x := int64(-3); x <= 3; x++ {
+			for y := int64(-3); y <= 3; y++ {
+				for z := int64(-3); z <= 3; z++ {
+					if request.dims == 2 && z != 0 {
+						continue
+					}
+					point := [3]int64{x, y, z}
+					all = append(all, point)
+					inside := true
+					for axis := range request.dims {
+						inside = inside && point[axis] >= request.first[axis] && point[axis] <= request.last[axis]
+					}
+					if request.around {
+						inside = inside && x*x+y*y+z*z <= int64(request.radius*request.radius)
+					}
+					if inside != request.contains(point) {
+						t.Fatal(selector, point, inside)
+					}
+					if inside {
+						points = append(points, point)
 					}
 				}
 			}
-			for start := 0; start <= len(points); start++ {
-				request.after = nil
-				if start != 0 {
-					request.after = &points[start-1]
+		}
+		for from := -1; from < len(all); from++ {
+			start := 0
+			request.after = nil
+			if from >= 0 {
+				request.after = &all[from]
+				for start < len(points) && !CoordLess(all[from], points[start], 3) {
+					start++
 				}
-				for limit := 1; limit <= len(points)+1; limit++ {
-					for end := start; end <= len(points); end++ {
-						var cursor *[3]int64
-						if end != len(points) {
-							cursor = &points[end]
-						}
-						count := end - start + 1
-						if cursor == nil {
-							count--
-						}
-						want := count <= limit
-						if cursor != nil && end == len(points)-1 {
-							want = false
-						}
-						got, err := request.validProgressChecked(cursor, uint64(limit), nil)
-						if err != nil || got != want {
-							t.Fatalf("dims=%d ball=%t start=%d end=%d limit=%d: %t %v, want %t", dims, ball, start, end, limit, got, err, want)
-						}
+			}
+			for limit := 1; limit <= len(points)+1; limit++ {
+				if got, err := request.validProgressChecked(nil, uint64(limit), nil); err != nil || got != (len(points)-start <= limit) {
+					t.Fatalf("%s after=%v limit=%d: completed %t %v", selector, request.after, limit, got, err)
+				}
+				for end := range points {
+					want := end >= start && end-start < limit && end != len(points)-1
+					if got, err := request.validProgressChecked(&points[end], uint64(limit), nil); err != nil || got != want {
+						t.Fatalf("%s after=%v cursor=%v limit=%d: %t %v, want %t", selector, request.after, points[end], limit, got, err, want)
 					}
 				}
 			}
+			if outside := (&[3]int64{3, 3, 3}); request.validProgress(outside, 1000) {
+				t.Fatal(selector, "cursor outside the area")
+			}
+		}
+	}
+}
+
+func TestClippedBallAtTheEndsOfTheCoordinates(t *testing.T) {
+	low, high := strconv.FormatInt(math.MinInt64, 10), strconv.FormatInt(math.MaxInt64, 10)
+	for _, tc := range []struct {
+		selector string
+		cells    uint64
+	}{
+		{"AROUND 0 0 0 RADIUS " + high + " WITHIN " + high + " -1 -1 TO " + high + " 1 1", 1},
+		{"AROUND " + low + " " + low + " RADIUS " + high + " WITHIN -1 " + low + " TO " + high + " " + low, 1},
+		{"AROUND " + low + " " + low + " RADIUS " + high + " WITHIN 0 " + low + " TO " + high + " " + high, 0},
+		{"AROUND " + high + " " + high + " RADIUS 1 WITHIN " + low + " " + low + " TO " + high + " " + high, 3},
+	} {
+		request := parseAreaSelector(strings.Fields(tc.selector))
+		if request == nil {
+			t.Fatal(tc.selector)
+		}
+		if !request.validProgress(nil, max(tc.cells, 1)) || tc.cells > 1 && request.validProgress(nil, tc.cells-1) || (request.firstPoint() == nil) != (tc.cells == 0) {
+			t.Fatal(tc.selector)
+		}
+	}
+	for _, malformed := range []string{
+		"AROUND 0 0 RADIUS 1 WITHIN", "AROUND 0 0 RADIUS 1 WITHIN 0 0", "AROUND 0 0 RADIUS 1 WITHIN 1 0 TO 0 0", "AROUND 0 0 RADIUS 1 0 0 TO 1 1",
+		"AROUND 0 0 RADIUS 1 WITHIN 0 0 0 TO 1 1 1", "AROUND 0 0 RADIUS 1 WITHIN AROUND 0 0 RADIUS 1", "0 0 TO 1 1 WITHIN 0 0 TO 1 1", "AROUND 0 0 RADIUS",
+	} {
+		if parseAreaSelector(strings.Fields(malformed)) != nil {
+			t.Error("accepted", malformed)
+		}
+	}
+}
+
+// TestAreaPageAfterOutsideCursor checks whole pages that start at a cursor
+// outside their area.
+func TestAreaPageAfterOutsideCursor(t *testing.T) {
+	schema, _, page := areaPageFixture(t)
+	form := page.Map[0].Value.Items[0].Items[3]
+	coordinates := func(point string) []chunkclient.Value {
+		var values []chunkclient.Value
+		for _, axis := range strings.Fields(point) {
+			values = append(values, testwire.IntValue(axis))
+		}
+		return values
+	}
+	for _, tc := range []struct {
+		statement, cursor string
+		rows              []string
+		valid             bool
+	}{
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER -5 9 9", "-1 2 1", []string{"-1 2 0"}, true},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 0 1 7", "0 2 1", []string{"0 2 0", "0 2 1"}, true},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 0 2 7", "1 2 1", []string{"1 2 0"}, true},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 2 3 0", "", nil, true},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 1 9 9", "", []string{"2 2 1"}, true},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 0 1 7", "1 2 0", nil, false},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 0 2 7", "1 2 1", []string{"0 2 1"}, false},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER 2 3 0", "", []string{"2 2 1"}, false},
+		{"GET AREA -1 2 0 TO 2 2 1 FROM world LIMIT 2 AFTER -5 9 9", "", nil, false},
+		{"GET BLOCKS -1 2 0 TO 4 2 1 FROM world LIMIT 2 AFTER 0 0 0", "0 2 1", []string{"0 2 0"}, true},
+		{"GET AREA AROUND 0 0 0 RADIUS 1 FROM world LIMIT 3 AFTER -1 5 5", "0 0 0", []string{"0 -1 0", "0 0 0"}, true},
+		{"GET AREA AROUND 0 0 0 RADIUS 1 FROM world LIMIT 3 AFTER 0 0 7", "", []string{"0 1 0", "1 0 0"}, true},
+		{"GET AREA AROUND 0 0 0 RADIUS 1 WITHIN 0 0 0 TO 9 9 9 FROM world LIMIT 3 AFTER -1 5 5", "0 1 0", []string{"0 0 1"}, true},
+		{"GET AREA AROUND 0 0 0 RADIUS 1 WITHIN 0 0 0 TO 9 9 9 FROM world LIMIT 3 AFTER -1 5 5", "0 1 0", []string{"0 -1 0"}, false},
+		{"GET AREA AROUND 0 0 0 RADIUS 1 WITHIN 0 0 0 TO 9 9 9 FROM world LIMIT 3 AFTER -1 5 5", "", nil, false},
+		{"GET AREA AROUND 0 0 0 RADIUS 1 WITHIN 1 1 0 TO 9 9 9 FROM world LIMIT 3", "", nil, true},
+	} {
+		info := Classify(tc.statement)
+		if info.areaPage == nil {
+			t.Fatal(tc.statement)
+		}
+		info.areaPage.maxChunks = 4096
+		rows := []chunkclient.Value{}
+		for _, row := range tc.rows {
+			rows = append(rows, testwire.ArrayValue(append(coordinates(row), form)...))
+		}
+		page.Map[0].Value.Items = rows
+		page.Map[1].Value.Bool = tc.cursor != ""
+		page.Map[2].Value = chunkclient.Value{Kind: chunkclient.KindNull}
+		if tc.cursor != "" {
+			page.Map[2].Value = testwire.ArrayValue(coordinates(tc.cursor)...)
+		}
+		var out bytes.Buffer
+		if err := printAreaPage(&out, schema, info, page, Options{}); (err == nil) != tc.valid || strings.Count(out.String(), "chunk ") != len(tc.rows) && tc.valid {
+			t.Errorf("%s: cursor %q rows %q: %v %q", tc.statement, tc.cursor, tc.rows, err, out.String())
 		}
 	}
 }
@@ -309,9 +407,8 @@ func TestAreaBoxProgressHasConstantWork(t *testing.T) {
 }
 
 func TestAreaBallProgressChecksWholeRowsAndDeadline(t *testing.T) {
-	radius := uint64(2)
 	for _, dims := range []int{2, 3} {
-		request := areaPageRequest{dims: dims, around: true, radius: radius}
+		request := *parseAreaSelector(strings.Fields("AROUND" + strings.Repeat(" 0", dims) + " RADIUS 2"))
 		rows, cells := 5, 13
 		if dims == 3 {
 			rows, cells = 13, 33
@@ -336,7 +433,7 @@ func TestAreaBallProgressChecksWholeRowsAndDeadline(t *testing.T) {
 }
 
 func TestAreaBallProgressInterruptsBetweenRows(t *testing.T) {
-	request := areaPageRequest{dims: 3, around: true, radius: 2}
+	request := parseAreaSelector(strings.Fields("AROUND 0 0 0 RADIUS 2"))
 	calls := 0
 	valid, err := request.validProgressChecked(nil, 33, func() error {
 		calls++
