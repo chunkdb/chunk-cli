@@ -61,6 +61,8 @@ func validateStatementReply(statement string, words []string, info read.Info, re
 	case "KILL":
 		_, err := chunkclient.ParseConnectionControl("KILL CONNECTION", "killed", reply)
 		return err
+	case "EXPLAIN":
+		return chunkclient.ValidateReadPlan(reply)
 	case "AGGREGATE":
 		return validateAggregate(statement, reply)
 	case "SHOW":

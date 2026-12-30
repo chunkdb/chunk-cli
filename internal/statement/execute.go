@@ -221,6 +221,9 @@ func ExecuteSession(session *connect.Session, txn *Transaction, statement string
 			_, err = fmt.Fprintln(stdout, "(applies at COMMIT)")
 			return err
 		}
+		if len(tokens) > 0 && strings.EqualFold(tokens[0], "EXPLAIN") {
+			return output.PrintReadPlan(stdout, reply, opts.JSON)
+		}
 		return output.PrintReply(stdout, reply, opts.JSON)
 	}
 

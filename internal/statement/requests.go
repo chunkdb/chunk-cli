@@ -58,6 +58,10 @@ func requireFeatures(info *chunkclient.ServerInfo, statement string, parameters 
 		}
 		return fmt.Errorf("%s needs a server with the feature %s, which this server does not report; nothing was sent", what, feature)
 	}
+	verb, rest := cql.Word(statement)
+	if strings.EqualFold(verb, "EXPLAIN") {
+		return require("EXPLAIN", "explain")
+	}
 	if cql.AreaWrite(statement) {
 		if cql.AreaCopy(statement) {
 			return require("this write", "area_copy")
@@ -67,7 +71,6 @@ func requireFeatures(info *chunkclient.ServerInfo, statement string, parameters 
 	if index, _ := write.IDParameter(statement); index != 0 {
 		return require("ID", "request_ids")
 	}
-	verb, rest := cql.Word(statement)
 	object, rest := cql.Word(rest)
 	switch strings.ToUpper(verb + " " + object) {
 	case "SHOW COMMIT":

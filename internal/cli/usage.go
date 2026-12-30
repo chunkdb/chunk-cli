@@ -88,6 +88,7 @@ Examples:
   chunk-cli "CREATE TABLE world (id u16, name text(32) NULL) CHUNK 16 x 16"
   chunk-cli "SET BLOCK 10 4 IN world id = 7, name = 'door'"
   chunk-cli "GET BLOCK 10 4 FROM world"
+  chunk-cli "EXPLAIN GET BLOCKS FROM world WHERE id = 7"
   chunk-cli --blocks "GET CHUNK 0 0 FROM world"
   chunk-cli --out chunk.bin "GET CHUNK 0 0 FROM world"
   chunk-cli --in chunk.bin 'SET CHUNK 1 0 IN world $1 IF ABSENT'

@@ -25,9 +25,14 @@ func CheckAvailable(statement string) error {
 // routingPrefix recognizes a table or node-local command from the statement
 // prefix. Writes also need a check for an epoch-specific version guard.
 func routingPrefix(statement string) (table, local string) {
-	verb, rest := cql.Word(statement)
-	second, tail := cql.Word(rest)
 	equal := strings.EqualFold
+	verb, rest := cql.Word(statement)
+	if equal(verb, "EXPLAIN") {
+		// It goes where the read behind it would go.
+		statement = rest
+		verb, rest = cql.Word(statement)
+	}
+	second, tail := cql.Word(rest)
 	if (equal(verb, "SET") || equal(verb, "DELETE")) && cql.HasVersionGuard(tail) {
 		return "", versionGuard
 	}
