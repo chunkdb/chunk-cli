@@ -38,8 +38,8 @@ The CLI tries `--password-file` first. It uses the URI password only if the URI 
 With no password supplied, the CLI prompts without echo on Linux, macOS, DragonFly BSD, FreeBSD, NetBSD, OpenBSD and native Windows consoles.
 For redirected input or a Windows terminal without console access, use `--password-file` or `CHUNKDB_PASSWORD`.
 A URI path such as `/world` selects the table for `watch` when it names none.
-URI credentials use percent escapes for `:`, `@`, `/` and `%`.
-An error about a URI that does not parse shows it with the password replaced by `xxxxx`.
+URI credentials use percent escapes for `:`, `@`, `/`, `?`, `#` and `%`. An unescaped `/`, `?` or `#` in the password is refused.
+An error about a URI says what to correct and repeats no part of the URI. A failed connection names the host and port.
 The CLI uses SCRAM-SHA-256 to prove password knowledge without sending the password itself.
 User names match `[a-z_][a-z0-9_]*`; another name fails before connecting.
 A login fails when the server asks for fewer than 4096 or more than 1000000 PBKDF2 iterations; a chunkdb server issues counts in that range.

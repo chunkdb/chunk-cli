@@ -107,13 +107,13 @@ func TestLoginFor(t *testing.T) {
 		uri  string
 		want string
 	}{
-		{Options{}, "chunk://bot@h/", "no password for user bot"},
-		{Options{User: "admin"}, "chunk://bot:uri@h/", "no password for user admin"},
-		{Options{User: "admin"}, "chunk://h/", "no password for user admin"},
+		{Options{}, "chunk://bot@h/", "no password for the user: give --password-file"},
+		{Options{User: "admin"}, "chunk://bot:uri@h/", "no password for the user"},
+		{Options{User: "admin"}, "chunk://h/", "no password for the user"},
 		{Options{PasswordFile: file}, "chunk://h/", "--password-file needs a user"},
 		{Options{User: "bot", PasswordFile: filepath.Join(t.TempDir(), "missing")}, "chunk://h/", "read the password"},
 		// HELLO carries the name unquoted.
-		{Options{User: "a$b"}, "chunk://h/", `invalid user name "a$b": names are [a-z_][a-z0-9_]*`},
+		{Options{User: "a$b"}, "chunk://h/", `invalid user name: names are [a-z_][a-z0-9_]*`},
 		{Options{User: "bot\"x"}, "chunk://h/", "invalid user name"},
 		{Options{}, "chunk://o%27neil:pw@h/", "invalid user name"},
 		{Options{}, "chunk://Bot:pw@h/", "invalid user name"},

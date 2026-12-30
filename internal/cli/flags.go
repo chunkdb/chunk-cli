@@ -32,13 +32,17 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 	fs.Usage = func() {}
 
 	fs.StringVar(&opts.URI, "uri", "chunk://127.0.0.1:4242/", "connection URI: chunk://user:password@host:port/ or chunks://user:password@host:port/")
+	// The flag package repeats a refused value, which can be a URI.
+	var endpointErr error
 	fs.Func("endpoint", "append a host[:port] to the URI (repeatable)", func(raw string) error {
 		if len(opts.Endpoints) >= chunkuri.MaxEndpoints-1 {
-			return fmt.Errorf("a connection target takes at most %d endpoints", chunkuri.MaxEndpoints)
+			endpointErr = fmt.Errorf("a connection target takes at most %d endpoints", chunkuri.MaxEndpoints)
+			return endpointErr
 		}
 		endpoint, err := chunkuri.ParseEndpoint(raw)
 		if err != nil {
-			return err
+			endpointErr = fmt.Errorf("invalid --endpoint: %w", err)
+			return endpointErr
 		}
 		opts.Endpoints = append(opts.Endpoints, endpoint)
 		return nil
@@ -129,7 +133,19 @@ func parseGlobalFlags(args []string, stderr io.Writer) (globalOptions, []string,
 	fs.StringVar(&opts.Statement.NewPasswordFile, "new-password-file", "", "the password of CREATE USER / ALTER USER ... PASSWORD")
 
 	if err := fs.Parse(args); err != nil {
+		if endpointErr != nil {
+			err = endpointErr
+		} else if unknownFlagHoldsURI(err.Error()) {
+			err = errors.New("unknown option with a connection URI; use --uri <URI>")
+		}
 		return opts, nil, err
 	}
 	return opts, fs.Args(), nil
+}
+
+// unknownFlagHoldsURI finds a URI joined to an option name, which the flag
+// package would repeat.
+func unknownFlagHoldsURI(text string) bool {
+	return (strings.HasPrefix(text, "flag provided but not defined: ") || strings.HasPrefix(text, "bad flag syntax: ")) &&
+		(strings.Contains(text, "://") || strings.Contains(text, "-uri"))
 }

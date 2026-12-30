@@ -1,6 +1,7 @@
 package chunkuri
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -14,6 +15,8 @@ const MaxEndpoints = 8
 
 // form is the URI shape that the errors below point to.
 const form = "chunk://user@host:4242/, or chunks:// for TLS"
+
+var errInvalid = errors.New("invalid uri; use " + form + "; percent-encode reserved characters in the user and password, such as %2F for /, %3F for ? and %23 for #")
 
 type Parsed struct {
 	Scheme string
@@ -36,9 +39,10 @@ type Endpoint struct {
 	Port int
 }
 
+// Parse reads a connection URI. Its errors never repeat a part of the URI:
+// with a reserved character in the password or without the host, any component
+// can hold a part of the password.
 func Parse(raw string) (Parsed, error) {
-	// Without a scheme the parser reports an unrelated path error, and its
-	// text would repeat a password in the URI.
 	scheme, rest, found := strings.Cut(raw, "://")
 	if !found {
 		return Parsed{}, fmt.Errorf("the uri has no scheme; add chunk:// as in %s", form)
@@ -46,6 +50,10 @@ func Parse(raw string) (Parsed, error) {
 	authority, tail := rest, ""
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		authority, tail = rest[:end], rest[end:]
+	}
+	if strings.Contains(tail, "@") {
+		// A password such as 12/x would otherwise become a port and a path.
+		return Parsed{}, errInvalid
 	}
 	credentials, hosts := "", authority
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
@@ -71,12 +79,12 @@ func Parse(raw string) (Parsed, error) {
 	}
 	u, err := neturl.Parse(first)
 	if err != nil {
-		// The parser's error repeats the URI, password included.
-		return Parsed{}, fmt.Errorf("invalid uri %s; use %s and percent-encode reserved characters in the user and password", redact(raw), form)
+		// The parser's error repeats the URI, so it is not kept as the cause.
+		return Parsed{}, errInvalid
 	}
 
 	if u.Scheme != "chunk" && u.Scheme != "chunks" {
-		return Parsed{}, fmt.Errorf("unsupported scheme %q; use %s", u.Scheme, form)
+		return Parsed{}, fmt.Errorf("unsupported scheme in the uri; use %s", form)
 	}
 
 	endpoint, err := endpointFromURL(u)
@@ -95,7 +103,7 @@ func Parse(raw string) (Parsed, error) {
 
 	table := strings.TrimPrefix(u.Path, "/")
 	if strings.Contains(table, "/") {
-		return Parsed{}, fmt.Errorf("uri path must name one table: %q; use chunk://user@host:4242/table", u.Path)
+		return Parsed{}, errors.New("the uri path must name one table; use chunk://user@host:4242/table")
 	}
 
 	return Parsed{
@@ -137,7 +145,7 @@ func endpointFromURL(u *neturl.URL) (Endpoint, error) {
 	if p := u.Port(); p != "" {
 		parsed, err := strconv.Atoi(p)
 		if err != nil || parsed <= 0 || parsed > 65535 {
-			return Endpoint{}, fmt.Errorf("invalid port %q; use a port from 1 to 65535, as in %s", p, form)
+			return Endpoint{}, fmt.Errorf("invalid port; use a port from 1 to 65535, as in %s", form)
 		}
 		port = parsed
 	}
@@ -147,22 +155,4 @@ func endpointFromURL(u *neturl.URL) (Endpoint, error) {
 
 func (p Parsed) Address() string {
 	return net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
-}
-
-// redact replaces the password in raw with xxxxx, so that an error can
-// show the URI without its password.
-func redact(raw string) string {
-	prefix, rest := "", raw
-	if i := strings.Index(raw, "://"); i >= 0 {
-		prefix, rest = raw[:i+3], raw[i+3:]
-	}
-	at := strings.LastIndex(rest, "@")
-	if at < 0 {
-		return raw
-	}
-	user, _, hasPassword := strings.Cut(rest[:at], ":")
-	if !hasPassword {
-		return raw
-	}
-	return prefix + user + ":xxxxx" + rest[at:]
 }

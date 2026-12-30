@@ -111,11 +111,11 @@ func TestParseErrorsShowTheForm(t *testing.T) {
 	for raw, want := range map[string]string{
 		"127.0.0.1:4242":              "the uri has no scheme; add chunk:// as in chunk://user@host:4242/, or chunks:// for TLS",
 		"admin:secret@127.0.0.1:4242": "the uri has no scheme; add chunk:// as in chunk://user@host:4242/, or chunks:// for TLS",
-		"http://127.0.0.1:4242/":      `unsupported scheme "http"; use chunk://user@host:4242/, or chunks:// for TLS`,
+		"http://127.0.0.1:4242/":      "unsupported scheme in the uri; use chunk://user@host:4242/, or chunks:// for TLS",
 		"chunk:///":                   "missing host in uri; use chunk://user@host:4242/, or chunks:// for TLS",
-		"chunk://h:99999/":            `invalid port "99999"; use a port from 1 to 65535, as in chunk://user@host:4242/, or chunks:// for TLS`,
+		"chunk://h:99999/":            "invalid port; use a port from 1 to 65535, as in chunk://user@host:4242/, or chunks:// for TLS",
 		"chunk://:pw@h:1/":            "the uri has a password but no user; use chunk://user:password@host:4242/",
-		"chunk://t@h:1/a/b":           `uri path must name one table: "/a/b"; use chunk://user@host:4242/table`,
+		"chunk://t@h:1/a/b":           "the uri path must name one table; use chunk://user@host:4242/table",
 	} {
 		_, err := Parse(raw)
 		if err == nil || err.Error() != want {
@@ -127,17 +127,19 @@ func TestParseErrorsShowTheForm(t *testing.T) {
 	}
 }
 
-func TestParseErrorsRedactThePassword(t *testing.T) {
-	for raw, want := range map[string]string{
-		"chunk://bot:s3cret%zz@h:1/":      "invalid uri chunk://bot:xxxxx@h:1/; use chunk://user@host:4242/, or chunks:// for TLS and percent-encode reserved characters in the user and password",
-		"chunks://bot:s3cret@h:x/":        "invalid uri chunks://bot:xxxxx@h:x/; use chunk://user@host:4242/, or chunks:// for TLS and percent-encode reserved characters in the user and password",
-		"chunk://bot:s3cret@h%zz:1/":      "invalid uri chunk://bot:xxxxx@h%zz:1/; use chunk://user@host:4242/, or chunks:// for TLS and percent-encode reserved characters in the user and password",
-		"chunk://bot@h%zz:1/":             "invalid uri chunk://bot@h%zz:1/; use chunk://user@host:4242/, or chunks:// for TLS and percent-encode reserved characters in the user and password",
-		"chunk://bot:s3cret@h:1/a b%zz/c": "invalid uri chunk://bot:xxxxx@h:1/a b%zz/c; use chunk://user@host:4242/, or chunks:// for TLS and percent-encode reserved characters in the user and password",
+func TestParseRefusesUnescapedReservedCharacters(t *testing.T) {
+	const want = "invalid uri; use chunk://user@host:4242/, or chunks:// for TLS; percent-encode reserved characters in the user and password, such as %2F for /, %3F for ? and %23 for #"
+	for _, raw := range []string{
+		"chunk://bot:s3cret%zz@h:1/", "chunks://bot:s3cret@h:x/", "chunk://bot:s3cret@h%zz:1/", "chunk://bot:s3cret@h:1/a b%zz/c",
+		// Without the check, 12 becomes a port and the rest a path.
+		"chunk://bot:12/x@h/world", "chunk://bot:12?x@h/world", "chunk://bot:12#x@h/world", "chunk://bot:12/x@a,b/world",
 	} {
-		_, err := Parse(raw)
-		if err == nil || err.Error() != want || strings.Contains(err.Error(), "s3cret") {
+		if _, err := Parse(raw); err == nil || err.Error() != want {
 			t.Errorf("Parse(%q) = %v, want %q", raw, err, want)
 		}
+	}
+	parsed, err := Parse("chunk://bot:12%2Fx%3Fy%23z@h/world")
+	if err != nil || parsed.Password != "12/x?y#z" || parsed.Table != "world" {
+		t.Fatalf("escaped password: %+v, %v", parsed, err)
 	}
 }
